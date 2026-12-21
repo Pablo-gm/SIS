@@ -1,0 +1,32 @@
+import { Navigate, Route, Routes } from 'react-router';
+import { USER_ADMIN_ROLES } from '@sis/shared';
+import { AppShell } from './components/AppShell';
+import { ChangePasswordPage } from './features/auth/ChangePasswordPage';
+import { RequireAuth, RequireRole } from './features/auth/guards';
+import { LoginPage } from './features/auth/LoginPage';
+import { HomePage } from './features/HomePage';
+import { CreateUserPage } from './features/users/CreateUserPage';
+import { UserDetailPage } from './features/users/UserDetailPage';
+import { UsersListPage } from './features/users/UsersListPage';
+
+export function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route element={<RequireAuth allowPendingPassword />}>
+        <Route path="/change-password" element={<ChangePasswordPage />} />
+      </Route>
+      <Route element={<RequireAuth />}>
+        <Route element={<AppShell />}>
+          <Route index element={<HomePage />} />
+          <Route path="users" element={<RequireRole roles={USER_ADMIN_ROLES} />}>
+            <Route index element={<UsersListPage />} />
+            <Route path="new" element={<CreateUserPage />} />
+            <Route path=":id" element={<UserDetailPage />} />
+          </Route>
+        </Route>
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}

@@ -1,0 +1,18 @@
+{
+  "name": "sis",
+  "private": true,
+  "packageManager": "pnpm@12.30.1",
+  "scripts": {
+    "dev": "pnpm --filter @sis/shared build && concurrently -n shared,api,web -c magenta,blue,green \"pnpm --filter @sis/shared dev\" \"pnpm --filter api dev\" \"pnpm --filter web dev\"",
+    "build": "pnpm --filter shared build && pnpm --filter api build && pnpm --filter web build",
+    "test": "pnpm -r test",
+    "lint": "pnpm -r lint",
+    "format": "prettier --write .",
+    "postinstall": "pnpm --filter @sis/shared build && pnpm --filter api db:generate"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "prettier": "^3.6.0",
+    "typescript": "~6.0.2"
+  }
+}

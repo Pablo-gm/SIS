@@ -1,0 +1,285 @@
+import type { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { AuthResponse, TemporaryPasswordResponse } from '@sis/shared';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
+import { hashPassword } from '../src/common/password';
+import { PrismaService } from '../src/prisma/prisma.service';
+
+describe('Users & auth (e2e)', () => {
+  let app: INestApplication;
+  let prisma: PrismaService;
+  let http: ReturnType<typeof request>;
+
+  const SUPER = { email: 'root@test.local', password: 'RootPassword1' };
+
+  const login = async (email: string, password: string) => {
+    const res = await http.post('/api/auth/login').send({ email, password }).expect(200);
+    return res.body as AuthResponse;
+  };
+  const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+  /** Logs in with a temporary password and sets a permanent one; returns a usable token. */
+  const activate = async (
+    email: string,
+    temporaryPassword: string,
+    newPassword = 'NewPassword1',
+  ) => {
+    const { accessToken } = await login(email, temporaryPassword);
+    const res = await http
+      .post('/api/auth/change-password')
+      .set(auth(accessToken))
+      .send({ currentPassword: temporaryPassword, newPassword })
+      .expect(200);
+    return (res.body as AuthResponse).accessToken;
+  };
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication();
+    configureApp(app);
+    await app.init();
+    http = request(app.getHttpServer());
+    prisma = app.get(PrismaService);
+
+    await prisma.user.deleteMany();
+    await prisma.user.create({
+      data: {
+        email: SUPER.email,
+        passwordHash: await hashPassword(SUPER.password),
+        firstName: 'Root',
+        lastName: 'User',
+        role: 'SUPER_ADMIN',
+        mustChangePassword: false,
+      },
+    });
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  let superToken: string;
+  let adminToken: string;
+  let parentId: string;
+  let studentId: string;
+
+  it('rejects unauthenticated requests and bad credentials', async () => {
+    await http.get('/api/users').expect(401);
+    await http.post('/api/auth/login').send({ email: SUPER.email, password: 'nope' }).expect(401);
+    await http.post('/api/auth/login').send({ email: 'bad' }).expect(400);
+  });
+
+  it('super admin creates an admin', async () => {
+    superToken = (await login(SUPER.email, SUPER.password)).accessToken;
+    const res = await http
+      .post('/api/users')
+      .set(auth(superToken))
+      .send({ role: 'ADMIN', firstName: 'Ada', lastName: 'Admin', email: 'ada@test.local' })
+      .expect(201);
+    const body = res.body as TemporaryPasswordResponse;
+    expect(body.user.role).toBe('ADMIN');
+    expect(body.user.mustChangePassword).toBe(true);
+    expect(body.temporaryPassword).toHaveLength(14);
+    expect(JSON.stringify(body)).not.toContain('passwordHash');
+
+    // A temporary password only gets you as far as changing it.
+    const { accessToken } = await login('ada@test.local', body.temporaryPassword);
+    const blocked = await http.get('/api/users').set(auth(accessToken)).expect(403);
+    expect(blocked.body.code).toBe('PASSWORD_CHANGE_REQUIRED');
+    await http.get('/api/auth/me').set(auth(accessToken)).expect(200);
+
+    adminToken = await activate('ada@test.local', body.temporaryPassword);
+    await http.get('/api/users').set(auth(adminToken)).expect(200);
+  });
+
+  it('rejects duplicate emails', async () => {
+    await http
+      .post('/api/users')
+      .set(auth(superToken))
+      .send({ role: 'ADMIN', firstName: 'X', lastName: 'Y', email: 'ADA@test.local' })
+      .expect(409);
+  });
+
+  it('admin can create teachers, parents and students', async () => {
+    await http
+      .post('/api/users')
+      .set(auth(adminToken))
+      .send({
+        role: 'TEACHER',
+        firstName: 'Tom',
+        lastName: 'Teacher',
+        email: 'tom@test.local',
+        teacher: { employeeNumber: 'E-1', department: 'Math' },
+      })
+      .expect(201);
+
+    const parent = await http
+      .post('/api/users')
+      .set(auth(adminToken))
+      .send({
+        role: 'PARENT',
+        firstName: 'Pat',
+        lastName: 'Parent',
+        email: 'pat@test.local',
+        parent: { phone: '555-0100' },
+      })
+      .expect(201);
+    parentId = parent.body.user.id;
+
+    const student = await http
+      .post('/api/users')
+      .set(auth(adminToken))
+      .send({
+        role: 'STUDENT',
+        firstName: 'Sam',
+        lastName: 'Student',
+        email: 'sam@test.local',
+        student: { studentNumber: 'S-1', dateOfBirth: '2013-05-20', gradeLevel: '6' },
+      })
+      .expect(201);
+    studentId = student.body.user.id;
+    expect(student.body.user.student).toEqual({
+      studentNumber: 'S-1',
+      dateOfBirth: '2013-05-20',
+      gradeLevel: '6',
+    });
+  });
+
+  it('admin cannot create admins or super admins', async () => {
+    for (const role of ['ADMIN', 'SUPER_ADMIN']) {
+      await http
+        .post('/api/users')
+        .set(auth(adminToken))
+        .send({ role, firstName: 'No', lastName: 'Way', email: `${role}@test.local` })
+        .expect(403);
+    }
+  });
+
+  it('validates role-specific fields', async () => {
+    const res = await http
+      .post('/api/users')
+      .set(auth(adminToken))
+      .send({ role: 'STUDENT', firstName: 'A', lastName: 'B', email: 'ab@test.local' })
+      .expect(400);
+    expect(res.body.errors.some((e: { path: string }) => e.path === 'student')).toBe(true);
+  });
+
+  it('teachers cannot manage users', async () => {
+    const reset = await http
+      .post(
+        `/api/users/${(await prisma.user.findUniqueOrThrow({ where: { email: 'tom@test.local' } })).id}/reset-password`,
+      )
+      .set(auth(adminToken))
+      .expect(200);
+    const teacherToken = await activate('tom@test.local', reset.body.temporaryPassword);
+    await http
+      .post('/api/users')
+      .set(auth(teacherToken))
+      .send({ role: 'STUDENT', firstName: 'A', lastName: 'B', email: 'x@test.local' })
+      .expect(403);
+    await http.get('/api/users').set(auth(teacherToken)).expect(403);
+  });
+
+  it('lists and searches users', async () => {
+    const res = await http
+      .get('/api/users?role=STUDENT&search=sam')
+      .set(auth(adminToken))
+      .expect(200);
+    expect(res.body.total).toBe(1);
+    expect(res.body.items[0].email).toBe('sam@test.local');
+  });
+
+  it('links and unlinks a student to a parent', async () => {
+    const linked = await http
+      .post(`/api/users/${parentId}/students`)
+      .set(auth(adminToken))
+      .send({ studentId, relationship: 'GUARDIAN' })
+      .expect(200);
+    expect(linked.body.children).toHaveLength(1);
+    expect(linked.body.children[0]).toMatchObject({ id: studentId, relationship: 'GUARDIAN' });
+
+    const student = await http.get(`/api/users/${studentId}`).set(auth(adminToken)).expect(200);
+    expect(student.body.guardians[0].id).toBe(parentId);
+
+    // Only students can be linked as children.
+    await http
+      .post(`/api/users/${parentId}/students`)
+      .set(auth(adminToken))
+      .send({ studentId: parentId, relationship: 'OTHER' })
+      .expect(400);
+
+    const unlinked = await http
+      .delete(`/api/users/${parentId}/students/${studentId}`)
+      .set(auth(adminToken))
+      .expect(200);
+    expect(unlinked.body.children).toHaveLength(0);
+  });
+
+  it('updates profile details', async () => {
+    const res = await http
+      .patch(`/api/users/${studentId}`)
+      .set(auth(adminToken))
+      .send({ firstName: 'Samuel', student: { gradeLevel: '7' } })
+      .expect(200);
+    expect(res.body.firstName).toBe('Samuel');
+    expect(res.body.student.gradeLevel).toBe('7');
+
+    await http
+      .patch(`/api/users/${studentId}`)
+      .set(auth(adminToken))
+      .send({ teacher: { employeeNumber: 'X' } })
+      .expect(400);
+  });
+
+  it('disabled users cannot log in and lose their sessions', async () => {
+    const reset = await http
+      .post(`/api/users/${studentId}/reset-password`)
+      .set(auth(adminToken))
+      .expect(200);
+    const studentToken = await activate('sam@test.local', reset.body.temporaryPassword);
+    await http.get('/api/auth/me').set(auth(studentToken)).expect(200);
+
+    await http
+      .patch(`/api/users/${studentId}/status`)
+      .set(auth(adminToken))
+      .send({ status: 'DISABLED' })
+      .expect(200);
+
+    await http.get('/api/auth/me').set(auth(studentToken)).expect(401);
+    await http
+      .post('/api/auth/login')
+      .send({ email: 'sam@test.local', password: 'NewPassword1' })
+      .expect(401);
+  });
+
+  it('protects super admins', async () => {
+    const me = await http.get('/api/auth/me').set(auth(superToken)).expect(200);
+    await http
+      .patch(`/api/users/${me.body.id}/status`)
+      .set(auth(superToken))
+      .send({ status: 'DISABLED' })
+      .expect(400);
+    await http
+      .patch(`/api/users/${me.body.id}/status`)
+      .set(auth(adminToken))
+      .send({ status: 'DISABLED' })
+      .expect(403);
+  });
+
+  it('rotates refresh tokens and detects reuse', async () => {
+    const agent = request.agent(app.getHttpServer());
+    const loginRes = await agent.post('/api/auth/login').send(SUPER).expect(200);
+    const oldCookie = loginRes.headers['set-cookie'];
+
+    const refreshed = await agent.post('/api/auth/refresh').expect(200);
+    expect(refreshed.body.accessToken).toBeTruthy();
+    // Replaying a rotated-out token revokes the whole session family.
+    const cookieValue = (Array.isArray(oldCookie) ? oldCookie[0] : String(oldCookie)).split(';')[0];
+    await http.post('/api/auth/refresh').set('Cookie', cookieValue).expect(401);
+    await agent.post('/api/auth/refresh').expect(401);
+
+    await agent.post('/api/auth/logout').expect(204);
+  });
+});
