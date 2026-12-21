@@ -32,9 +32,10 @@ export class AuthController {
   @HttpCode(200)
   async login(
     @Body(new ZodValidationPipe(loginSchema)) body: LoginInput,
+    @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthResponse> {
-    return this.respond(res, await this.auth.login(body));
+    return this.respond(res, await this.auth.login(body, req.ip));
   }
 
   @Public()
@@ -77,7 +78,10 @@ export class AuthController {
     return this.respond(res, await this.auth.changePassword(user, body));
   }
 
-  private respond(res: Response, { refreshToken, ...body }: IssuedTokens): AuthResponse {
+  private respond(
+    res: Response,
+    { refreshToken, tokenId: _id, ...body }: IssuedTokens,
+  ): AuthResponse {
     res.cookie(REFRESH_COOKIE, refreshToken, {
       ...this.cookieOptions(),
       maxAge: REFRESH_TOKEN_TTL_MS,

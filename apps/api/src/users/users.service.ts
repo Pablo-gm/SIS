@@ -17,6 +17,7 @@ import type {
 } from '@sis/shared';
 import type { Prisma } from '../generated/prisma/client';
 import { AuthService } from '../auth/auth.service';
+import { LoginThrottleService } from '../auth/login-throttle.service';
 import type { AuthUser } from '../common/auth-user';
 import { generateTemporaryPassword, hashPassword } from '../common/password';
 import { PrismaService } from '../prisma/prisma.service';
@@ -28,6 +29,7 @@ export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auth: AuthService,
+    private readonly throttle: LoginThrottleService,
   ) {}
 
   async create(actor: AuthUser, input: CreateUserInput): Promise<TemporaryPasswordResponse> {
@@ -140,6 +142,8 @@ export class UsersService {
       include: userDetailInclude,
     });
     await this.auth.revokeAllSessions(id);
+    // A reset also lifts any sign-in lockout, so the user can use the new password straight away.
+    await this.throttle.clearAccount(target.email);
     return { user: toUserDetail(user), temporaryPassword };
   }
 

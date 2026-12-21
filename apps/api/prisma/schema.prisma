@@ -97,14 +97,26 @@ model ParentStudent {
 }
 
 model RefreshToken {
-  id        String    @id @default(uuid()) @db.Uuid
-  userId    String    @db.Uuid
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tokenHash String
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash    String
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  /// Set when the token was rotated (as opposed to revoked by logout, password change, etc.).
+  replacedById String?   @db.Uuid
+  createdAt    DateTime  @default(now())
 
   @@index([userId])
   @@map("refresh_tokens")
+}
+
+/// Counts sign-in attempts per account and per IP address, to slow down password guessing.
+model LoginThrottle {
+  key           String    @id
+  attempts      Int       @default(0)
+  lastAttemptAt DateTime  @default(now()) @map("last_attempt_at")
+  lockedUntil   DateTime? @map("locked_until")
+
+  @@map("login_throttles")
 }

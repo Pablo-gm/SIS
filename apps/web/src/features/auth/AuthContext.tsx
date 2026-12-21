@@ -2,14 +2,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   createContext,
   type ReactNode,
-  useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import type { AuthResponse, ChangePasswordInput, LoginInput, UserSummary } from '@sis/shared';
-import { api, refreshSession, setAccessToken, setUnauthorizedHandler } from '../../lib/api';
+import { api } from '../../lib/api';
+import { getSession, onSessionChange, refreshSession, setSession } from '../../lib/session';
 
 export interface AuthContextValue {
   user: UserSummary | null;
@@ -23,46 +24,47 @@ export const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
-  const [user, setUser] = useState<UserSummary | null>(null);
-  const [status, setStatus] = useState<AuthContextValue['status']>('loading');
+  const [user, setUser] = useState<UserSummary | null>(() => getSession()?.user ?? null);
+  const [restoring, setRestoring] = useState(true);
+  const userId = useRef(user?.id);
 
-  const applySession = useCallback((session: AuthResponse | null) => {
-    setAccessToken(session?.accessToken ?? null);
-    setUser(session?.user ?? null);
-    setStatus(session ? 'authenticated' : 'anonymous');
-  }, []);
+  useEffect(
+    // Follows the shared session, including changes made in other tabs.
+    () =>
+      onSessionChange((session) => {
+        // A different user (or nobody) is now signed in: drop the previous user's cached data.
+        if (userId.current !== session?.user.id) queryClient.clear();
+        userId.current = session?.user.id;
+        setUser(session?.user ?? null);
+      }),
+    [queryClient],
+  );
 
   useEffect(() => {
     // Restore the session from the refresh cookie on page load.
-    void refreshSession().then(applySession);
-    setUnauthorizedHandler(() => {
-      applySession(null);
-      queryClient.clear();
-    });
-    return () => setUnauthorizedHandler(null);
-  }, [applySession, queryClient]);
+    void refreshSession().finally(() => setRestoring(false));
+  }, []);
 
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
-      status,
+      status: user ? 'authenticated' : restoring ? 'loading' : 'anonymous',
       async login(input) {
         const session = await api<AuthResponse>('/auth/login', { method: 'POST', body: input });
-        applySession(session);
+        setSession(session);
         return session.user;
       },
       async logout() {
         await api('/auth/logout', { method: 'POST' }).catch(() => undefined);
-        applySession(null);
-        queryClient.clear();
+        setSession(null);
       },
       async changePassword(input) {
-        applySession(
+        setSession(
           await api<AuthResponse>('/auth/change-password', { method: 'POST', body: input }),
         );
       },
     }),
-    [user, status, applySession, queryClient],
+    [user, restoring],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

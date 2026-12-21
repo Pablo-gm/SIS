@@ -1,17 +1,5 @@
-import type { ApiError, AuthResponse } from '@sis/shared';
-
-/** The access token lives only in memory; the refresh token is an httpOnly cookie. */
-let accessToken: string | null = null;
-let onUnauthorized: (() => void) | null = null;
-let refreshing: Promise<AuthResponse | null> | null = null;
-
-export function setAccessToken(token: string | null) {
-  accessToken = token;
-}
-
-export function setUnauthorizedHandler(handler: (() => void) | null) {
-  onUnauthorized = handler;
-}
+import type { ApiError } from '@sis/shared';
+import { getSession, refreshSession } from './session';
 
 export class ApiRequestError extends Error {
   constructor(
@@ -20,21 +8,6 @@ export class ApiRequestError extends Error {
   ) {
     super(body.message ?? `Request failed (${status})`);
   }
-}
-
-/** Exchanges the refresh cookie for a new access token. Concurrent calls share one request. */
-export function refreshSession(): Promise<AuthResponse | null> {
-  refreshing ??= fetch('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' })
-    .then(async (res) => (res.ok ? ((await res.json()) as AuthResponse) : null))
-    .catch(() => null)
-    .then((session) => {
-      accessToken = session?.accessToken ?? null;
-      return session;
-    })
-    .finally(() => {
-      refreshing = null;
-    });
-  return refreshing;
 }
 
 const NO_REFRESH = ['/auth/login', '/auth/refresh', '/auth/logout'];
@@ -53,7 +26,8 @@ export async function api<T>(path: string, options: RequestOptions = {}, retry =
 
   const headers: Record<string, string> = {};
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  const token = getSession()?.accessToken;
+  if (token) headers.Authorization = `Bearer ${token}`;
 
   const res = await fetch(url, {
     method: options.method ?? 'GET',
@@ -63,8 +37,8 @@ export async function api<T>(path: string, options: RequestOptions = {}, retry =
   });
 
   if (res.status === 401 && retry && !NO_REFRESH.includes(path)) {
+    // A failed refresh clears the session itself, which sends every tab to the login page.
     if (await refreshSession()) return api<T>(path, options, false);
-    onUnauthorized?.();
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as ApiRequestError['body'];

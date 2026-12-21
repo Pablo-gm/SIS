@@ -6,6 +6,11 @@ export const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
   JWT_ACCESS_SECRET: z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
   WEB_ORIGIN: z.string().optional(),
+  /**
+   * Express "trust proxy" setting, needed behind a reverse proxy so sign-in limits see the
+   * client's IP and not the proxy's: a hop count ("1"), "loopback", or a list of addresses.
+   */
+  TRUST_PROXY: z.string().optional(),
 });
 export type Env = z.infer<typeof envSchema>;
 

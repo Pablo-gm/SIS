@@ -6,11 +6,20 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AccessTokenPayload, AuthUser, authUserSelect } from '../common/auth-user';
 import { hashPassword, verifyPassword } from '../common/password';
 import { toUserSummary } from '../users/user.mapper';
+import { LoginThrottleService } from './login-throttle.service';
 
 export const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * A token rotated less than this long ago is still accepted. Two tabs (or a double request)
+ * refreshing at the same moment both send the same cookie; only reuse after this window is
+ * treated as theft.
+ */
+export const REFRESH_REUSE_GRACE_MS = 10_000;
 
 export interface IssuedTokens extends AuthResponse {
   refreshToken: string;
+  /** Id of the stored refresh token record. */
+  tokenId: string;
 }
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
@@ -23,14 +32,19 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
+    private readonly throttle: LoginThrottleService,
   ) {}
 
-  async login({ email, password }: LoginInput): Promise<IssuedTokens> {
+  async login({ email, password }: LoginInput, ip?: string): Promise<IssuedTokens> {
+    // Throws 429 while locked; otherwise this attempt is already counted.
+    await this.throttle.beginAttempt(email, ip);
+
     const user = await this.prisma.user.findUnique({ where: { email } });
     const valid = await verifyPassword(user?.passwordHash ?? (await this.dummyHash), password);
     if (!user || !valid || user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Invalid email or password');
     }
+    await this.throttle.recordSuccess(email, ip);
     const { passwordHash: _omit, ...rest } = user;
     return this.issueTokens(rest);
   }
@@ -40,9 +54,11 @@ export class AuthService {
     const record = await this.findRefreshToken(rawToken);
     if (!record) throw new UnauthorizedException('Invalid refresh token');
 
-    if (record.revokedAt) {
-      // A revoked token being reused suggests it was stolen: end every session for this user.
-      await this.revokeAllSessions(record.userId);
+    if (record.revokedAt && !(await this.isConcurrentRotation(record))) {
+      if (record.replacedById) {
+        // A rotated-out token used again later suggests it was stolen: end every session.
+        await this.revokeAllSessions(record.userId);
+      }
       throw new UnauthorizedException('Invalid refresh token');
     }
     if (record.expiresAt < new Date()) throw new UnauthorizedException('Session expired');
@@ -53,11 +69,32 @@ export class AuthService {
     });
     if (!user || user.status !== 'ACTIVE') throw new UnauthorizedException('Account unavailable');
 
-    await this.prisma.refreshToken.update({
-      where: { id: record.id },
-      data: { revokedAt: new Date() },
+    const issued = await this.issueTokens(user);
+    if (!record.revokedAt) {
+      await this.prisma.refreshToken.update({
+        where: { id: record.id },
+        data: { revokedAt: new Date(), replacedById: issued.tokenId },
+      });
+    }
+    return issued;
+  }
+
+  /**
+   * True when the token was rotated moments ago and its session is still alive: another
+   * request with the same cookie won the race, so this one gets a fresh pair too.
+   */
+  private async isConcurrentRotation(record: {
+    revokedAt: Date | null;
+    replacedById: string | null;
+  }): Promise<boolean> {
+    if (!record.revokedAt || !record.replacedById) return false;
+    if (Date.now() - record.revokedAt.getTime() > REFRESH_REUSE_GRACE_MS) return false;
+    const replacement = await this.prisma.refreshToken.findUnique({
+      where: { id: record.replacedById },
+      select: { revokedAt: true, replacedById: true },
     });
-    return this.issueTokens(user);
+    // If the replacement was revoked outright (logout, password change), the session is over.
+    return !!replacement && (!replacement.revokedAt || !!replacement.replacedById);
   }
 
   async logout(rawToken: string | undefined): Promise<void> {
@@ -107,7 +144,12 @@ export class AuthService {
       },
     });
 
-    return { accessToken, refreshToken: `${record.id}.${secret}`, user: toUserSummary(user) };
+    return {
+      accessToken,
+      refreshToken: `${record.id}.${secret}`,
+      tokenId: record.id,
+      user: toUserSummary(user),
+    };
   }
 
   /** Token format is `<record id>.<secret>`; only the secret's SHA-256 is stored. */

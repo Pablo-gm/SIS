@@ -18,6 +18,12 @@ packages/shared  Roles, permission rules (canManage), Zod schemas, API types
 
 Users are created only by admins. Each new account gets a temporary password, shown once, and must change it on first sign-in.
 
+## Sign-in security
+
+- **Per account:** 5 attempts, then a lock that doubles each time (1, 2, 4 … 60 minutes). It is cleared by a successful sign-in or by an admin resetting the password. While locked, even the correct password gets `429` with a `Retry-After` header.
+- **Per IP:** 50 failed attempts in 15 minutes locks that address for 15 minutes (successful sign-ins don't count, so shared school networks are fine). Set `TRUST_PROXY` when running behind a reverse proxy.
+- **Sessions across tabs:** tabs share the session over a `BroadcastChannel` and take turns refreshing through a Web Lock. The API accepts a just-rotated refresh token for 10 seconds, so simultaneous refreshes don't look like token theft; reuse after that ends all of the user's sessions.
+
 ## Setup
 
 Requirements: Node 24+, pnpm, PostgreSQL 16 (local install, or `docker compose up -d`).

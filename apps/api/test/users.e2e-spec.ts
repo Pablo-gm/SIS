@@ -44,6 +44,7 @@ describe('Users & auth (e2e)', () => {
     prisma = app.get(PrismaService);
 
     await prisma.user.deleteMany();
+    await prisma.loginThrottle.deleteMany();
     await prisma.user.create({
       data: {
         email: SUPER.email,
@@ -268,18 +269,79 @@ describe('Users & auth (e2e)', () => {
       .expect(403);
   });
 
-  it('rotates refresh tokens and detects reuse', async () => {
-    const agent = request.agent(app.getHttpServer());
-    const loginRes = await agent.post('/api/auth/login').send(SUPER).expect(200);
-    const oldCookie = loginRes.headers['set-cookie'];
+  const cookieOf = (res: request.Response) => {
+    const header = res.headers['set-cookie'] as unknown as string[] | undefined;
+    const cookie = header?.find((c) => c.startsWith('sis_rt='));
+    if (!cookie) throw new Error('No refresh cookie set');
+    return cookie.split(';')[0];
+  };
+  const refreshWith = (cookie: string) => http.post('/api/auth/refresh').set('Cookie', cookie);
+  /** Pretends a refresh token was rotated long enough ago to be outside the grace window. */
+  const ageRotation = (cookie: string) =>
+    prisma.refreshToken.update({
+      where: { id: cookie.slice('sis_rt='.length).split('.')[0] },
+      data: { revokedAt: new Date(Date.now() - 60_000) },
+    });
 
-    const refreshed = await agent.post('/api/auth/refresh').expect(200);
-    expect(refreshed.body.accessToken).toBeTruthy();
-    // Replaying a rotated-out token revokes the whole session family.
-    const cookieValue = (Array.isArray(oldCookie) ? oldCookie[0] : String(oldCookie)).split(';')[0];
-    await http.post('/api/auth/refresh').set('Cookie', cookieValue).expect(401);
-    await agent.post('/api/auth/refresh').expect(401);
+  it('lets two tabs refresh with the same cookie at once', async () => {
+    const original = cookieOf(await http.post('/api/auth/login').send(SUPER).expect(200));
+    const [a, b] = await Promise.all([refreshWith(original), refreshWith(original)]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    await refreshWith(cookieOf(a)).expect(200);
+    await refreshWith(cookieOf(b)).expect(200);
+  });
 
-    await agent.post('/api/auth/logout').expect(204);
+  it('treats reuse of a rotated token after the grace window as theft', async () => {
+    const original = cookieOf(await http.post('/api/auth/login').send(SUPER).expect(200));
+    const current = cookieOf(await refreshWith(original).expect(200));
+    await ageRotation(original);
+
+    await refreshWith(original).expect(401);
+    // Every session for the user was ended, including the legitimate one.
+    await refreshWith(current).expect(401);
+  });
+
+  it('does not revive a session that was logged out within the grace window', async () => {
+    const original = cookieOf(await http.post('/api/auth/login').send(SUPER).expect(200));
+    const current = cookieOf(await refreshWith(original).expect(200));
+    await http.post('/api/auth/logout').set('Cookie', current).expect(204);
+    await refreshWith(original).expect(401);
+  });
+
+  it('locks an account after 5 failed sign-ins until an admin resets the password', async () => {
+    const tom = { email: 'tom@test.local', password: 'NewPassword1' };
+    for (let i = 0; i < 5; i++) {
+      await http
+        .post('/api/auth/login')
+        .send({ ...tom, password: 'WrongPassword1' })
+        .expect(401);
+    }
+    // Locked: even the right password is refused.
+    const locked = await http.post('/api/auth/login').send(tom).expect(429);
+    expect(locked.body.code).toBe('TOO_MANY_ATTEMPTS');
+    expect(locked.headers['retry-after']).toBe('60');
+    expect(locked.body.message).toBe('Too many sign-in attempts. Try again in 1 minute.');
+
+    // Other accounts from the same address are unaffected.
+    await login(SUPER.email, SUPER.password);
+
+    const tomId = (await prisma.user.findUniqueOrThrow({ where: { email: tom.email } })).id;
+    const reset = await http
+      .post(`/api/users/${tomId}/reset-password`)
+      .set(auth(adminToken))
+      .expect(200);
+    await login(tom.email, reset.body.temporaryPassword);
+  });
+
+  it('counts parallel guesses before checking the password', async () => {
+    const email = 'nobody@test.local';
+    const results = await Promise.all(
+      Array.from({ length: 12 }, () =>
+        http.post('/api/auth/login').send({ email, password: 'Guess12345' }),
+      ),
+    );
+    const statuses = results.map((r) => r.status);
+    expect(statuses.filter((s) => s === 401)).toHaveLength(5);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(7);
   });
 });
