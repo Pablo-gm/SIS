@@ -49,7 +49,7 @@ model User {
   studentProfile StudentProfile?
   children       ParentStudent[] @relation("ParentLinks")
   guardians      ParentStudent[] @relation("StudentLinks")
-  refreshTokens  RefreshToken[]
+  sessions       Session[]
 
   @@index([role])
   @@index([lastName, firstName])
@@ -96,18 +96,33 @@ model ParentStudent {
   @@map("parent_students")
 }
 
+/// One sign-in on one browser. Every token belongs to a session, so revoking it cuts off all of
+/// them, access tokens included.
+model Session {
+  id            String         @id @default(uuid()) @db.Uuid
+  userId        String         @db.Uuid
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt     DateTime       @default(now())
+  revokedAt     DateTime?
+  refreshTokens RefreshToken[]
+
+  @@index([userId])
+  @@map("sessions")
+}
+
 model RefreshToken {
   id           String    @id @default(uuid()) @db.Uuid
-  userId       String    @db.Uuid
-  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId    String    @db.Uuid
+  session      Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   tokenHash    String
   expiresAt    DateTime
-  revokedAt    DateTime?
-  /// Set when the token was rotated (as opposed to revoked by logout, password change, etc.).
+  /// Set when the token was exchanged for a new one, or replaced without having been used.
+  rotatedAt    DateTime?
+  /// The token this one was exchanged for. Null on a rotated token means it was never used.
   replacedById String?   @db.Uuid
   createdAt    DateTime  @default(now())
 
-  @@index([userId])
+  @@index([sessionId])
   @@map("refresh_tokens")
 }
 

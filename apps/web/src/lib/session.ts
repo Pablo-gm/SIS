@@ -13,7 +13,8 @@ type Listener = (session: Session | null) => void;
 type Message = { type: 'session'; session: Session | null };
 
 const CHANNEL = 'sis-auth';
-const REFRESH_LOCK = 'sis-auth-refresh';
+const SESSION_LOCK = 'sis-auth-refresh';
+const REFRESH_TIMEOUT_MS = 15_000;
 
 let current: Session | null = null;
 /** Goes up on every change, so a tab waiting for the lock can tell another tab refreshed. */
@@ -59,22 +60,42 @@ export function refreshSession(): Promise<Session | null> {
       if (version !== startVersion) return current;
       return doRefresh();
     };
-    return navigator.locks ? navigator.locks.request(REFRESH_LOCK, run) : run();
+    return navigator.locks ? navigator.locks.request(SESSION_LOCK, run) : run();
   })().finally(() => {
     refreshing = null;
   });
   return refreshing;
 }
 
+/**
+ * Runs a request that starts or ends a session once no refresh is in flight in any tab, so a late
+ * refresh response can't overwrite its cookie. `fn` must not call refreshSession: it would wait
+ * for the lock that `fn` is holding.
+ */
+export async function withSessionLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (navigator.locks) return navigator.locks.request(SESSION_LOCK, fn);
+  await refreshing;
+  return fn();
+}
+
 async function doRefresh(): Promise<Session | null> {
+  const startVersion = version;
   let res: Response;
+  let session: Session | null;
   try {
-    res = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'same-origin' });
+    res = await fetch('/api/auth/refresh', {
+      method: 'POST',
+      credentials: 'same-origin',
+      // Sign-in and sign-out wait for this, so it must not hang.
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+    });
+    session = res.ok ? ((await res.json()) as Session) : null;
   } catch {
     return null; // Offline or server down: keep the session we have, don't sign other tabs out.
   }
-  if (res.ok) {
-    const session = (await res.json()) as Session;
+  // Someone signed in or out in the meantime: that is newer than this answer.
+  if (version !== startVersion) return current;
+  if (session) {
     setSession(session);
     return session;
   }

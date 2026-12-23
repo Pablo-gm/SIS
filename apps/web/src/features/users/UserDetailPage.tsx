@@ -15,6 +15,11 @@ import { BasicFields, ProfileFields, type UserFormValues } from './UserFields';
 
 export function UserDetailPage() {
   const { id = '' } = useParams();
+  // The key starts afresh for each user, so an open form or a temporary password never carries over.
+  return <UserDetailContent key={id} id={id} />;
+}
+
+function UserDetailContent({ id }: { id: string }) {
   const actor = useCurrentUser();
   const { data: user, isPending, error } = useUser(id);
   const [editing, setEditing] = useState(false);

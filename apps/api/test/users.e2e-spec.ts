@@ -280,7 +280,7 @@ describe('Users & auth (e2e)', () => {
   const ageRotation = (cookie: string) =>
     prisma.refreshToken.update({
       where: { id: cookie.slice('sis_rt='.length).split('.')[0] },
-      data: { revokedAt: new Date(Date.now() - 60_000) },
+      data: { rotatedAt: new Date(Date.now() - 60_000) },
     });
 
   it('lets two tabs refresh with the same cookie at once', async () => {
@@ -293,7 +293,8 @@ describe('Users & auth (e2e)', () => {
 
   it('treats reuse of a rotated token after the grace window as theft', async () => {
     const original = cookieOf(await http.post('/api/auth/login').send(SUPER).expect(200));
-    const current = cookieOf(await refreshWith(original).expect(200));
+    const second = cookieOf(await refreshWith(original).expect(200));
+    const current = cookieOf(await refreshWith(second).expect(200));
     await ageRotation(original);
 
     await refreshWith(original).expect(401);
@@ -306,6 +307,64 @@ describe('Users & auth (e2e)', () => {
     const current = cookieOf(await refreshWith(original).expect(200));
     await http.post('/api/auth/logout').set('Cookie', current).expect(204);
     await refreshWith(original).expect(401);
+  });
+
+  it('does not revive a logged-out session through an older token either', async () => {
+    const first = cookieOf(await http.post('/api/auth/login').send(SUPER).expect(200));
+    const second = cookieOf(await refreshWith(first).expect(200));
+    const third = cookieOf(await refreshWith(second).expect(200));
+    await http.post('/api/auth/logout').set('Cookie', third).expect(204);
+    await refreshWith(first).expect(401);
+  });
+
+  it('signs out with a token that was just rotated, access token included', async () => {
+    const original = cookieOf(await http.post('/api/auth/login').send(SUPER).expect(200));
+    const refreshed = await refreshWith(original).expect(200);
+    await http.get('/api/auth/me').set(auth(refreshed.body.accessToken)).expect(200);
+    await http.post('/api/auth/logout').set('Cookie', original).expect(204);
+    await refreshWith(cookieOf(refreshed)).expect(401);
+    await http.get('/api/auth/me').set(auth(refreshed.body.accessToken)).expect(401);
+  });
+
+  it('leaves no usable session when refreshes race with a sign-out', async () => {
+    for (let i = 0; i < 5; i++) {
+      const original = cookieOf(await http.post('/api/auth/login').send(SUPER).expect(200));
+      const [a, , b] = await Promise.all([
+        refreshWith(original),
+        http.post('/api/auth/logout').set('Cookie', original).expect(204),
+        refreshWith(original),
+      ]);
+      for (const res of [a, b]) {
+        if (res.status === 200) await refreshWith(cookieOf(res)).expect(401);
+      }
+    }
+  });
+
+  it('recovers when the response to a refresh was lost', async () => {
+    const other = cookieOf(await http.post('/api/auth/login').send(SUPER).expect(200));
+    const original = cookieOf(await http.post('/api/auth/login').send(SUPER).expect(200));
+    const lost = cookieOf(await refreshWith(original).expect(200));
+    await ageRotation(original);
+
+    const recovered = cookieOf(await refreshWith(original).expect(200));
+    const latest = cookieOf(await refreshWith(recovered).expect(200));
+    const stillOther = cookieOf(await refreshWith(other).expect(200));
+
+    // If the lost token does turn up, two parties hold the session: end them all.
+    await refreshWith(lost).expect(401);
+    await refreshWith(latest).expect(401);
+    await refreshWith(stillOther).expect(401);
+  });
+
+  it('keeps the refresh cookie when a refresh fails for a temporary reason', async () => {
+    const cookie = cookieOf(await http.post('/api/auth/login').send(SUPER).expect(200));
+    const outage = jest
+      .spyOn(prisma.refreshToken, 'findUnique')
+      .mockRejectedValueOnce(new Error('Database unavailable'));
+    const failed = await refreshWith(cookie).expect(500);
+    outage.mockRestore();
+    expect(failed.headers['set-cookie']).toBeUndefined();
+    await refreshWith(cookie).expect(200);
   });
 
   it('locks an account after 5 failed sign-ins until an admin resets the password', async () => {
@@ -428,5 +487,93 @@ describe('Users & auth (e2e)', () => {
     expect(locked.body.message).toBe('Too many password attempts. Try again in 1 minute.');
 
     await activate(tom.email, await resetTom());
+  });
+
+  it('cuts off access tokens when the password changes', async () => {
+    const thief = await login(SUPER.email, SUPER.password);
+    const owner = await login(SUPER.email, SUPER.password);
+    const changed = await http
+      .post('/api/auth/change-password')
+      .set(auth(owner.accessToken))
+      .send({ currentPassword: SUPER.password, newPassword: 'RootPassword2' })
+      .expect(200);
+    SUPER.password = 'RootPassword2';
+    await http.get('/api/users').set(auth(thief.accessToken)).expect(401);
+    await http.get('/api/users').set(auth(changed.body.accessToken)).expect(200);
+  });
+
+  it('names the field when a student number is taken', async () => {
+    const res = await http
+      .post('/api/users')
+      .set(auth(adminToken))
+      .send({
+        role: 'STUDENT',
+        firstName: 'Copy',
+        lastName: 'Cat',
+        email: 'copy@test.local',
+        student: { studentNumber: 'S-1', dateOfBirth: '2013-05-20', gradeLevel: '6' },
+      })
+      .expect(409);
+    const message = 'This student number is already in use';
+    expect(res.body).toMatchObject({
+      message,
+      errors: [{ path: 'student.studentNumber', message }],
+    });
+  });
+
+  it('finds people by full name and pages through namesakes without repeats', async () => {
+    await prisma.user.createMany({
+      data: [1, 2, 3, 4].map((n) => ({
+        email: `maria${n}@test.local`,
+        firstName: 'Maria',
+        lastName: 'Garcia',
+        role: 'STUDENT' as const,
+        passwordHash: 'unused',
+      })),
+    });
+    const ids = new Set<string>();
+    for (const page of [1, 2, 3, 4]) {
+      const res = await http
+        .get('/api/users')
+        .query({ search: 'maria  garcia', pageSize: 1, page })
+        .set(auth(adminToken))
+        .expect(200);
+      expect(res.body.total).toBe(4);
+      ids.add(res.body.items[0].id);
+    }
+    expect(ids.size).toBe(4);
+  });
+
+  it('never lets super admins disable each other at the same time', async () => {
+    const emails = ['super-a@test.local', 'super-b@test.local'];
+    for (const email of emails) {
+      await prisma.user.create({
+        data: {
+          email,
+          firstName: 'Super',
+          lastName: 'Admin',
+          role: 'SUPER_ADMIN',
+          passwordHash: await hashPassword('SuperPassword1'),
+          mustChangePassword: false,
+        },
+      });
+    }
+    await prisma.user.update({ where: { email: SUPER.email }, data: { status: 'DISABLED' } });
+
+    for (let i = 0; i < 5; i++) {
+      await prisma.user.updateMany({
+        where: { email: { in: emails } },
+        data: { status: 'ACTIVE' },
+      });
+      const [a, b] = await Promise.all(emails.map((e) => login(e, 'SuperPassword1')));
+      const disable = (by: AuthResponse, target: AuthResponse) =>
+        http
+          .patch(`/api/users/${target.user.id}/status`)
+          .set(auth(by.accessToken))
+          .send({ status: 'DISABLED' });
+      const results = await Promise.all([disable(a, b), disable(b, a)]);
+      expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+      expect(await prisma.user.count({ where: { role: 'SUPER_ADMIN', status: 'ACTIVE' } })).toBe(1);
+    }
   });
 });

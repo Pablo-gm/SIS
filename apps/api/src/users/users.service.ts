@@ -63,14 +63,18 @@ export class UsersService {
       role: query.role,
       status: query.status,
     };
-    if (query.search) {
-      const contains = { contains: query.search, mode: 'insensitive' as const };
-      where.OR = [{ firstName: contains }, { lastName: contains }, { email: contains }];
-    }
+    // Every word must match somewhere, so a full name finds the person.
+    where.AND = query.search
+      ?.split(/\s+/)
+      .filter(Boolean)
+      .map((word) => {
+        const contains = { contains: word, mode: 'insensitive' as const };
+        return { OR: [{ firstName: contains }, { lastName: contains }, { email: contains }] };
+      });
     const [items, total] = await this.prisma.$transaction([
       this.prisma.user.findMany({
         where,
-        orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
+        orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }, { id: 'asc' }],
         skip: (query.page - 1) * query.pageSize,
         take: query.pageSize,
       }),
@@ -114,16 +118,20 @@ export class UsersService {
   }
 
   async setStatus(actor: AuthUser, id: string, status: UserStatus): Promise<UserDetail> {
-    const target = await this.findOrThrow(id);
-    const activeSuperAdminCount = await this.prisma.user.count({
-      where: { role: 'SUPER_ADMIN', status: 'ACTIVE' },
-    });
-    assertCanChangeStatus({ actor, target, newStatus: status, activeSuperAdminCount });
-
-    const user = await this.prisma.user.update({
-      where: { id },
-      data: { status },
-      include: userDetailInclude,
+    const user = await this.prisma.$transaction(async (tx) => {
+      // Locks the active super admins, so two of them can't disable each other at the same time.
+      const superAdmins = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM users WHERE role = 'SUPER_ADMIN' AND status = 'ACTIVE'
+        ORDER BY id FOR NO KEY UPDATE`;
+      const target = await tx.user.findUnique({ where: { id } });
+      if (!target) throw new NotFoundException('User not found');
+      assertCanChangeStatus({
+        actor,
+        target,
+        newStatus: status,
+        activeSuperAdminCount: superAdmins.length,
+      });
+      return tx.user.update({ where: { id }, data: { status }, include: userDetailInclude });
     });
     if (status === 'DISABLED') await this.auth.revokeAllSessions(id);
     return toUserDetail(user);

@@ -9,8 +9,14 @@ import {
   useState,
 } from 'react';
 import type { AuthResponse, ChangePasswordInput, LoginInput, UserSummary } from '@sis/shared';
-import { api } from '../../lib/api';
-import { getSession, onSessionChange, refreshSession, setSession } from '../../lib/session';
+import { api, ApiRequestError } from '../../lib/api';
+import {
+  getSession,
+  onSessionChange,
+  refreshSession,
+  setSession,
+  withSessionLock,
+} from '../../lib/session';
 
 export interface AuthContextValue {
   user: UserSummary | null;
@@ -51,20 +57,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       status: user ? 'authenticated' : restoring ? 'loading' : 'anonymous',
       async login(input) {
-        const session = await api<AuthResponse>('/auth/login', { method: 'POST', body: input });
-        setSession(session);
-        return session.user;
+        return withSessionLock(async () => {
+          const session = await api<AuthResponse>('/auth/login', { method: 'POST', body: input });
+          setSession(session);
+          return session.user;
+        });
       },
       async logout() {
         // Must succeed first: only the server can remove the refresh cookie, and while it exists
         // a reload would sign the user straight back in.
-        await api('/auth/logout', { method: 'POST' });
-        setSession(null);
+        await withSessionLock(async () => {
+          await api('/auth/logout', { method: 'POST' });
+          setSession(null);
+        });
       },
       async changePassword(input) {
-        setSession(
-          await api<AuthResponse>('/auth/change-password', { method: 'POST', body: input }),
-        );
+        const submit = () =>
+          withSessionLock(async () => {
+            const options = { method: 'POST', body: input } as const;
+            // No automatic refresh here, because it would wait for the lock this is holding.
+            setSession(await api<AuthResponse>('/auth/change-password', options, false));
+          });
+        try {
+          await submit();
+        } catch (err) {
+          const expired = err instanceof ApiRequestError && err.status === 401;
+          if (!expired || !(await refreshSession())) throw err;
+          await submit();
+        }
       },
     }),
     [user, restoring],

@@ -22,5 +22,6 @@ export interface AuthenticatedRequest extends Request {
 
 export interface AccessTokenPayload {
   sub: string;
-  role: string;
+  /** Session id. */
+  sid: string;
 }

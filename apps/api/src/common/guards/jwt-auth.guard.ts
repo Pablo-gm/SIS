@@ -13,8 +13,8 @@ import { ALLOW_PENDING_PASSWORD_KEY } from '../decorators/allow-pending-password
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 
 /**
- * Global guard: verifies the bearer access token and loads the user from the database,
- * so disabled accounts and role changes take effect immediately.
+ * Global guard: verifies the bearer access token and loads its session and user from the database,
+ * so sign-outs, password changes, disabled accounts and role changes take effect immediately.
  */
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -39,11 +39,15 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('Invalid or expired access token');
     }
 
-    const user = await this.prisma.user.findUnique({
-      where: { id: payload.sub },
-      select: authUserSelect,
+    // Tokens from before sessions existed have no session id; the client just refreshes.
+    if (typeof payload.sid !== 'string') throw new UnauthorizedException('Invalid access token');
+    const session = await this.prisma.session.findUnique({
+      where: { id: payload.sid },
+      select: { revokedAt: true, user: { select: authUserSelect } },
     });
-    if (!user || user.status !== 'ACTIVE') throw new UnauthorizedException('Account unavailable');
+    if (!session || session.revokedAt) throw new UnauthorizedException('Session ended');
+    const { user } = session;
+    if (user.status !== 'ACTIVE') throw new UnauthorizedException('Account unavailable');
 
     const allowPending = this.reflector.getAllAndOverride<boolean>(
       ALLOW_PENDING_PASSWORD_KEY,

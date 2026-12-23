@@ -1,4 +1,13 @@
-import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { CookieOptions, Request, Response } from 'express';
 import {
@@ -48,7 +57,10 @@ export class AuthController {
     try {
       return this.respond(res, await this.auth.refresh(req.cookies?.[REFRESH_COOKIE]));
     } catch (err) {
-      res.clearCookie(REFRESH_COOKIE, this.cookieOptions());
+      // Any other error may be temporary, and the token may still be good.
+      if (err instanceof UnauthorizedException) {
+        res.clearCookie(REFRESH_COOKIE, this.cookieOptions());
+      }
       throw err;
     }
   }
@@ -78,10 +90,7 @@ export class AuthController {
     return this.respond(res, await this.auth.changePassword(user, body));
   }
 
-  private respond(
-    res: Response,
-    { refreshToken, tokenId: _id, ...body }: IssuedTokens,
-  ): AuthResponse {
+  private respond(res: Response, { refreshToken, ...body }: IssuedTokens): AuthResponse {
     res.cookie(REFRESH_COOKIE, refreshToken, {
       ...this.cookieOptions(),
       maxAge: REFRESH_TOKEN_TTL_MS,

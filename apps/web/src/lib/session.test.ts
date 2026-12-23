@@ -94,6 +94,32 @@ describe('session', () => {
     expect(getSession()?.user.id).toBe('a');
   });
 
+  it('ignores a refresh answer that arrives after a new sign-in', async () => {
+    let answer!: (res: Response) => void;
+    vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise((r) => (answer = r))));
+    const { refreshSession, setSession, getSession } = await loadSession();
+
+    const pending = refreshSession();
+    setSession(session('new'));
+    answer(json(401));
+    expect((await pending)?.user.id).toBe('new');
+    expect(getSession()?.user.id).toBe('new');
+  });
+
+  it('makes sign-ins wait for a refresh in flight', async () => {
+    let answer!: (res: Response) => void;
+    vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise((r) => (answer = r))));
+    const { refreshSession, withSessionLock } = await loadSession();
+
+    void refreshSession();
+    const signIn = vi.fn().mockResolvedValue('done');
+    const pending = withSessionLock(signIn);
+    await tick();
+    expect(signIn).not.toHaveBeenCalled();
+    answer(json(401));
+    expect(await pending).toBe('done');
+  });
+
   it('uses the session another tab refreshed while this one waited for the lock', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

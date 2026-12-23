@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { AuthResponse, ChangePasswordInput, LoginInput } from '@sis/shared';
+import type { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccessTokenPayload, AuthUser, authUserSelect } from '../common/auth-user';
 import { hashPassword, verifyPassword } from '../common/password';
@@ -18,8 +19,6 @@ export const REFRESH_REUSE_GRACE_MS = 10_000;
 
 export interface IssuedTokens extends AuthResponse {
   refreshToken: string;
-  /** Id of the stored refresh token record. */
-  tokenId: string;
 }
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
@@ -45,66 +44,70 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
     await this.throttle.recordSuccess(email, ip);
-    const { passwordHash: _omit, ...rest } = user;
-    return this.issueTokens(rest);
+    return this.startSession(user.id, user.passwordHash);
   }
 
-  /** Rotates a refresh token: the old one is revoked and a new pair is issued. */
+  /** Exchanges a refresh token for a new pair in the same session. */
   async refresh(rawToken: string | undefined): Promise<IssuedTokens> {
-    const record = await this.findRefreshToken(rawToken);
-    if (!record) throw new UnauthorizedException('Invalid refresh token');
+    const found = await this.findRefreshToken(rawToken);
+    if (!found) throw new UnauthorizedException('Invalid refresh token');
 
-    if (record.revokedAt && !(await this.isConcurrentRotation(record))) {
-      if (record.replacedById) {
-        // A rotated-out token used again later suggests it was stolen: end every session.
-        await this.revokeAllSessions(record.userId);
+    const result = await this.prisma.$transaction((tx) => this.rotate(tx, found));
+    if (result === 'stolen') await this.revokeAllSessions(found.session.userId);
+    if (typeof result === 'string') throw new UnauthorizedException('Session ended');
+    return this.withAccessToken(result.user, found.sessionId, result.refreshToken);
+  }
+
+  private async rotate(
+    tx: Prisma.TransactionClient,
+    { id, sessionId }: { id: string; sessionId: string },
+  ): Promise<{ user: AuthUser; refreshToken: string } | 'ended' | 'stolen'> {
+    // Holding the session row makes refreshes of it take turns, and a sign-out or password reset
+    // happens either before this check or after the new token exists. Neither can be missed.
+    await tx.$queryRaw`SELECT id FROM sessions WHERE id = ${sessionId}::uuid FOR NO KEY UPDATE`;
+    const token = await tx.refreshToken.findUnique({
+      where: { id },
+      include: { session: { include: { user: { select: authUserSelect } } } },
+    });
+    const now = new Date();
+    if (!token || token.session.revokedAt || token.expiresAt < now) return 'ended';
+    const { user } = token.session;
+    if (user.status !== 'ACTIVE') return 'ended';
+
+    if (token.rotatedAt) {
+      // Replaced without ever being used, so nobody should have it.
+      if (!token.replacedById) return 'stolen';
+      if (now.getTime() - token.rotatedAt.getTime() <= REFRESH_REUSE_GRACE_MS) {
+        return { user, refreshToken: (await this.createRefreshToken(tx, sessionId)).value };
       }
-      throw new UnauthorizedException('Invalid refresh token');
-    }
-    if (record.expiresAt < new Date()) throw new UnauthorizedException('Session expired');
-
-    const user = await this.prisma.user.findUnique({
-      where: { id: record.userId },
-      select: authUserSelect,
-    });
-    if (!user || user.status !== 'ACTIVE') throw new UnauthorizedException('Account unavailable');
-
-    const issued = await this.issueTokens(user);
-    if (!record.revokedAt) {
-      await this.prisma.refreshToken.update({
-        where: { id: record.id },
-        data: { revokedAt: new Date(), replacedById: issued.tokenId },
+      const usedSince = await tx.refreshToken.count({
+        where: { sessionId, rotatedAt: { gt: token.rotatedAt } },
+      });
+      if (usedSince > 0) return 'stolen';
+      // Nothing newer was ever used: most likely the browser lost the connection before it got
+      // the new token. Replace the unused one; if it does turn up later, that is theft.
+      await tx.refreshToken.updateMany({
+        where: { sessionId, rotatedAt: null },
+        data: { rotatedAt: now },
       });
     }
-    return issued;
-  }
 
-  /**
-   * True when the token was rotated moments ago and its session is still alive: another
-   * request with the same cookie won the race, so this one gets a fresh pair too.
-   */
-  private async isConcurrentRotation(record: {
-    revokedAt: Date | null;
-    replacedById: string | null;
-  }): Promise<boolean> {
-    if (!record.revokedAt || !record.replacedById) return false;
-    if (Date.now() - record.revokedAt.getTime() > REFRESH_REUSE_GRACE_MS) return false;
-    const replacement = await this.prisma.refreshToken.findUnique({
-      where: { id: record.replacedById },
-      select: { revokedAt: true, replacedById: true },
+    const next = await this.createRefreshToken(tx, sessionId);
+    await tx.refreshToken.update({
+      where: { id },
+      data: { rotatedAt: now, replacedById: next.id },
     });
-    // If the replacement was revoked outright (logout, password change), the session is over.
-    return !!replacement && (!replacement.revokedAt || !!replacement.replacedById);
+    return { user, refreshToken: next.value };
   }
 
+  /** Ends the session the token belongs to, even if the token itself was already rotated. */
   async logout(rawToken: string | undefined): Promise<void> {
-    const record = await this.findRefreshToken(rawToken);
-    if (record && !record.revokedAt) {
-      await this.prisma.refreshToken.update({
-        where: { id: record.id },
-        data: { revokedAt: new Date() },
-      });
-    }
+    const token = await this.findRefreshToken(rawToken);
+    if (!token) return;
+    await this.prisma.session.updateMany({
+      where: { id: token.sessionId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
   }
 
   async changePassword(user: AuthUser, input: ChangePasswordInput): Promise<IssuedTokens> {
@@ -119,39 +122,65 @@ export class AuthService {
       throw new BadRequestException('Current password is incorrect');
     }
     await this.throttle.clearPasswordChecks(user.id);
-    const updated = await this.prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash: await hashPassword(input.newPassword), mustChangePassword: false },
-      select: authUserSelect,
+    const newHash = await hashPassword(input.newPassword);
+    const { count } = await this.prisma.user.updateMany({
+      // Only if the password is still the one just checked, so an admin's reset isn't overwritten.
+      where: { id: user.id, passwordHash },
+      data: { passwordHash: newHash, mustChangePassword: false },
     });
+    if (count === 0) throw new BadRequestException('Current password is incorrect');
     await this.revokeAllSessions(user.id);
-    return this.issueTokens(updated);
+    return this.startSession(user.id, newHash);
   }
 
   revokeAllSessions(userId: string) {
-    return this.prisma.refreshToken.updateMany({
+    return this.prisma.session.updateMany({
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
   }
 
-  private async issueTokens(user: AuthUser): Promise<IssuedTokens> {
-    const payload: AccessTokenPayload = { sub: user.id, role: user.role };
-    const accessToken = await this.jwt.signAsync(payload);
+  /** Starts a session, provided `passwordHash` is still the user's password. */
+  private async startSession(userId: string, passwordHash: string): Promise<IssuedTokens> {
+    const { user, sessionId, refreshToken } = await this.prisma.$transaction(async (tx) => {
+      // The row lock keeps a password reset from slipping in between this check and the new
+      // session, which its revokeAllSessions would then miss.
+      const [current] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM users
+        WHERE id = ${userId}::uuid AND "passwordHash" = ${passwordHash} AND status = 'ACTIVE'
+        FOR SHARE`;
+      if (!current) throw new UnauthorizedException('Invalid email or password');
+      const session = await tx.session.create({
+        data: { userId },
+        include: { user: { select: authUserSelect } },
+      });
+      const { value } = await this.createRefreshToken(tx, session.id);
+      return { user: session.user, sessionId: session.id, refreshToken: value };
+    });
+    return this.withAccessToken(user, sessionId, refreshToken);
+  }
 
+  private async createRefreshToken(tx: Prisma.TransactionClient, sessionId: string) {
     const secret = randomBytes(32).toString('base64url');
-    const record = await this.prisma.refreshToken.create({
+    const { id } = await tx.refreshToken.create({
       data: {
-        userId: user.id,
+        sessionId,
         tokenHash: sha256(secret).toString('hex'),
         expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
       },
     });
+    return { id, value: `${id}.${secret}` };
+  }
 
+  private async withAccessToken(
+    user: AuthUser,
+    sessionId: string,
+    refreshToken: string,
+  ): Promise<IssuedTokens> {
+    const payload: AccessTokenPayload = { sub: user.id, sid: sessionId };
     return {
-      accessToken,
-      refreshToken: `${record.id}.${secret}`,
-      tokenId: record.id,
+      accessToken: await this.jwt.signAsync(payload),
+      refreshToken,
       user: toUserSummary(user),
     };
   }
@@ -160,7 +189,10 @@ export class AuthService {
   private async findRefreshToken(rawToken: string | undefined) {
     const [id, secret] = rawToken?.split('.') ?? [];
     if (!id || !secret || !/^[0-9a-f-]{36}$/i.test(id)) return null;
-    const record = await this.prisma.refreshToken.findUnique({ where: { id } });
+    const record = await this.prisma.refreshToken.findUnique({
+      where: { id },
+      include: { session: { select: { userId: true } } },
+    });
     if (!record) return null;
     const expected = Buffer.from(record.tokenHash, 'hex');
     const actual = sha256(secret);

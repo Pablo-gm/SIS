@@ -23,7 +23,8 @@ Users are created only by admins. Each new account gets a temporary password, sh
 - **Per account:** 5 attempts, then a lock that doubles each time (1, 2, 4 … 60 minutes). It is cleared by a successful sign-in or by an admin resetting the password. When a lock runs out, one more attempt is allowed before the next lock. While locked, even the correct password gets `429` with a `Retry-After` header.
 - **Per IP:** 50 failed attempts in 15 minutes locks that address for 15 minutes (successful sign-ins don't count, so shared school networks are fine). The count starts over every 15 minutes. Set `TRUST_PROXY` when running behind a reverse proxy.
 - **Changing a password:** wrong current passwords are limited per user in the same way as sign-ins, but counted separately.
-- **Sessions across tabs:** tabs share the session over a `BroadcastChannel` and take turns refreshing through a Web Lock. The API accepts a just-rotated refresh token for 10 seconds, so simultaneous refreshes don't look like token theft; reuse after that ends all of the user's sessions.
+- **Sessions across tabs:** tabs share the session over a `BroadcastChannel` and take turns refreshing through a Web Lock. The API accepts a just-rotated refresh token for 10 seconds, so simultaneous refreshes don't look like token theft; reuse after that ends all of the user's sessions, unless the new token was never used (the browser lost the connection before receiving it).
+- **Ending sessions:** every token belongs to a session that is checked on each request, so signing out, changing or resetting a password, and disabling an account also cut off access tokens at once.
 
 ## Setup
 
