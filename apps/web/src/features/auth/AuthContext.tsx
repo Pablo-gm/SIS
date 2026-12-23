@@ -16,6 +16,7 @@ export interface AuthContextValue {
   user: UserSummary | null;
   status: 'loading' | 'authenticated' | 'anonymous';
   login(input: LoginInput): Promise<UserSummary>;
+  /** Rejects, leaving the user signed in, if the server could not end the session. */
   logout(): Promise<void>;
   changePassword(input: ChangePasswordInput): Promise<void>;
 }
@@ -55,7 +56,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return session.user;
       },
       async logout() {
-        await api('/auth/logout', { method: 'POST' }).catch(() => undefined);
+        // Must succeed first: only the server can remove the refresh cookie, and while it exists
+        // a reload would sign the user straight back in.
+        await api('/auth/logout', { method: 'POST' });
         setSession(null);
       },
       async changePassword(input) {

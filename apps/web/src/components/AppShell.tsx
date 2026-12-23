@@ -1,12 +1,11 @@
 import { NavLink, Outlet } from 'react-router';
 import { USER_ADMIN_ROLES } from '@sis/shared';
-import { useAuth, useCurrentUser } from '../features/auth/AuthContext';
+import { useCurrentUser } from '../features/auth/AuthContext';
+import { SignOutButton } from '../features/auth/SignOutButton';
 import { fullName, roleLabel } from '../features/users/display';
-import { Button } from './ui';
 
 export function AppShell() {
   const user = useCurrentUser();
-  const { logout } = useAuth();
   const nav = [
     { to: '/', label: 'Home', end: true, show: true },
     { to: '/users', label: 'Users', end: false, show: USER_ADMIN_ROLES.includes(user.role) },
@@ -41,9 +40,7 @@ export function AppShell() {
             <NavLink to="/change-password" className="text-sm text-slate-600 hover:underline">
               Password
             </NavLink>
-            <Button variant="secondary" onClick={() => void logout()}>
-              Sign out
-            </Button>
+            <SignOutButton />
           </div>
         </div>
       </header>

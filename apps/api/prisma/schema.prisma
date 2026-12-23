@@ -113,10 +113,12 @@ model RefreshToken {
 
 /// Counts sign-in attempts per account and per IP address, to slow down password guessing.
 model LoginThrottle {
-  key           String    @id
-  attempts      Int       @default(0)
-  lastAttemptAt DateTime  @default(now()) @map("last_attempt_at")
-  lockedUntil   DateTime? @map("locked_until")
+  key             String    @id
+  attempts        Int       @default(0)
+  lastAttemptAt   DateTime  @default(now()) @map("last_attempt_at")
+  /// Start of the current counting window, for limits that use a fixed window (per IP).
+  windowStartedAt DateTime  @default(now()) @map("window_started_at")
+  lockedUntil     DateTime? @map("locked_until")
 
   @@map("login_throttles")
 }

@@ -344,4 +344,89 @@ describe('Users & auth (e2e)', () => {
     expect(statuses.filter((s) => s === 401)).toHaveLength(5);
     expect(statuses.filter((s) => s === 429)).toHaveLength(7);
   });
+
+  const signIn = (email: string, password: string) =>
+    http.post('/api/auth/login').send({ email, password });
+  /** Uses up an account's attempts, so that it is locked. */
+  const lockAccount = async (email: string) => {
+    for (let i = 0; i < 5; i++) await signIn(email, 'WrongPassword1').expect(401);
+    await signIn(email, 'WrongPassword1').expect(429);
+  };
+  /** Pretends the account's lock has just run out. */
+  const expireLock = (email: string) =>
+    prisma.loginThrottle.update({
+      where: { key: `account:${email}` },
+      data: { lockedUntil: new Date(Date.now() - 1000) },
+    });
+
+  it('accepts the right password once a lock has run out', async () => {
+    await lockAccount(SUPER.email);
+    await expireLock(SUPER.email);
+    await login(SUPER.email, SUPER.password);
+    // The counter was cleared, so a typo doesn't lock the account again.
+    await signIn(SUPER.email, 'WrongPassword1').expect(401);
+    await login(SUPER.email, SUPER.password);
+  });
+
+  it('allows one guess after a lock runs out, then locks for twice as long', async () => {
+    const email = 'nobody-serial@test.local';
+    await lockAccount(email);
+    await expireLock(email);
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => signIn(email, 'WrongPassword1')),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([401, 429, 429, 429, 429]);
+    const wait = Number((await signIn(email, 'WrongPassword1').expect(429)).headers['retry-after']);
+    expect(wait).toBeGreaterThan(60);
+    expect(wait).toBeLessThanOrEqual(120);
+  });
+
+  describe('per-IP limit', () => {
+    const MINUTE = 60_000;
+    const setIpCounter = async (attempts: number, windowAgeMs: number) => {
+      await signIn(SUPER.email, SUPER.password).expect(200); // Makes sure the row exists.
+      await prisma.loginThrottle.updateMany({
+        where: { key: { startsWith: 'ip:' } },
+        data: { attempts, windowStartedAt: new Date(Date.now() - windowAgeMs) },
+      });
+    };
+    afterEach(() => prisma.loginThrottle.deleteMany({ where: { key: { startsWith: 'ip:' } } }));
+
+    it('locks the address after 50 failures within 15 minutes', async () => {
+      await setIpCounter(50, 14 * MINUTE);
+      await signIn('someone@test.local', 'WrongPassword1').expect(429);
+      await signIn(SUPER.email, SUPER.password).expect(429);
+    });
+
+    it('forgets failures from before the window, even on a busy network', async () => {
+      // The last attempt was only moments ago, but the window started over 15 minutes ago.
+      await setIpCounter(50, 16 * MINUTE);
+      await signIn('someone@test.local', 'WrongPassword1').expect(401);
+      const row = await prisma.loginThrottle.findFirstOrThrow({
+        where: { key: { startsWith: 'ip:' } },
+      });
+      expect(row.attempts).toBe(1);
+    });
+  });
+
+  it('limits guesses of the current password until an admin resets it', async () => {
+    const tom = await prisma.user.findUniqueOrThrow({ where: { email: 'tom@test.local' } });
+    const resetTom = async () =>
+      (await http.post(`/api/users/${tom.id}/reset-password`).set(auth(adminToken)).expect(200))
+        .body.temporaryPassword as string;
+    const change = (token: string, currentPassword: string) =>
+      http
+        .post('/api/auth/change-password')
+        .set(auth(token))
+        .send({ currentPassword, newPassword: 'AnotherPassword1' });
+
+    const password = await resetTom();
+    const { accessToken } = await login(tom.email, password);
+    for (let i = 0; i < 5; i++) await change(accessToken, 'WrongPassword1').expect(400);
+    const locked = await change(accessToken, password).expect(429);
+    expect(locked.body.message).toBe('Too many password attempts. Try again in 1 minute.');
+
+    await activate(tom.email, await resetTom());
+  });
 });

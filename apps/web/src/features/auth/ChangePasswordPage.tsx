@@ -7,6 +7,7 @@ import { Alert, Button, Field, Input } from '../../components/ui';
 import { errorMessage } from '../../lib/api';
 import { useAuth, useCurrentUser } from './AuthContext';
 import { AuthLayout } from './LoginPage';
+import { SignOutButton } from './SignOutButton';
 
 const formSchema = changePasswordSchema
   .and(z.object({ confirmPassword: z.string() }))
@@ -17,7 +18,7 @@ const formSchema = changePasswordSchema
 type FormValues = z.infer<typeof formSchema>;
 
 export function ChangePasswordPage() {
-  const { changePassword, logout } = useAuth();
+  const { changePassword } = useAuth();
   const user = useCurrentUser();
   const navigate = useNavigate();
   const {
@@ -84,9 +85,7 @@ export function ChangePasswordPage() {
             {isSubmitting ? 'Saving…' : 'Change password'}
           </Button>
           {user.mustChangePassword ? (
-            <Button variant="secondary" onClick={() => void logout()}>
-              Sign out
-            </Button>
+            <SignOutButton />
           ) : (
             <Button variant="secondary" onClick={() => navigate(-1)}>
               Cancel

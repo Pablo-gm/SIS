@@ -144,6 +144,7 @@ export class UsersService {
     await this.auth.revokeAllSessions(id);
     // A reset also lifts any sign-in lockout, so the user can use the new password straight away.
     await this.throttle.clearAccount(target.email);
+    await this.throttle.clearPasswordChecks(id);
     return { user: toUserDetail(user), temporaryPassword };
   }
 

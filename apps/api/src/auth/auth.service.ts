@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { AuthResponse, ChangePasswordInput, LoginInput } from '@sis/shared';
@@ -108,13 +108,17 @@ export class AuthService {
   }
 
   async changePassword(user: AuthUser, input: ChangePasswordInput): Promise<IssuedTokens> {
+    // Throws 429 while locked; otherwise this attempt is already counted.
+    await this.throttle.beginPasswordCheck(user.id);
     const { passwordHash } = await this.prisma.user.findUniqueOrThrow({
       where: { id: user.id },
       select: { passwordHash: true },
     });
     if (!(await verifyPassword(passwordHash, input.currentPassword))) {
-      throw new UnauthorizedException('Current password is incorrect');
+      // Not a 401: the session is fine, and the web client would refresh it and send this again.
+      throw new BadRequestException('Current password is incorrect');
     }
+    await this.throttle.clearPasswordChecks(user.id);
     const updated = await this.prisma.user.update({
       where: { id: user.id },
       data: { passwordHash: await hashPassword(input.newPassword), mustChangePassword: false },
