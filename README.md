@@ -47,6 +47,8 @@ pnpm test                    # unit tests: shared (Vitest), api (Jest), web (Vit
 pnpm --filter api test:e2e   # API end-to-end tests against TEST_DATABASE_URL (its data is wiped)
 ```
 
+GitHub Actions runs the formatting check, type checks, all tests and the build on every push (`.github/workflows/ci.yml`).
+
 ## API overview (`/api`)
 
 | Method        | Path                               | Notes                                                          |

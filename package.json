@@ -8,6 +8,7 @@
     "test": "pnpm -r test",
     "lint": "pnpm -r lint",
     "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "postinstall": "pnpm --filter @sis/shared build && pnpm --filter api db:generate"
   },
   "devDependencies": {
