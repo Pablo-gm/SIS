@@ -1,6 +1,8 @@
 import { Navigate, Route, Routes } from 'react-router';
-import { USER_ADMIN_ROLES } from '@sis/shared';
+import { ACADEMIC_ADMIN_ROLES, USER_ADMIN_ROLES } from '@sis/shared';
 import { AppShell } from './components/AppShell';
+import { SchoolYearsPage } from './features/academics/SchoolYearsPage';
+import { SubjectsPage } from './features/academics/SubjectsPage';
 import { ChangePasswordPage } from './features/auth/ChangePasswordPage';
 import { RequireAuth, RequireRole } from './features/auth/guards';
 import { LoginPage } from './features/auth/LoginPage';
@@ -23,6 +25,10 @@ export function App() {
             <Route index element={<UsersListPage />} />
             <Route path="new" element={<CreateUserPage />} />
             <Route path=":id" element={<UserDetailPage />} />
+          </Route>
+          <Route element={<RequireRole roles={ACADEMIC_ADMIN_ROLES} />}>
+            <Route path="school-years" element={<SchoolYearsPage />} />
+            <Route path="subjects" element={<SubjectsPage />} />
           </Route>
         </Route>
       </Route>

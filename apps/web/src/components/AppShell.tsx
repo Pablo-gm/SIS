@@ -1,14 +1,17 @@
 import { NavLink, Outlet } from 'react-router';
-import { USER_ADMIN_ROLES } from '@sis/shared';
+import { ACADEMIC_ADMIN_ROLES, USER_ADMIN_ROLES } from '@sis/shared';
 import { useCurrentUser } from '../features/auth/AuthContext';
 import { SignOutButton } from '../features/auth/SignOutButton';
 import { fullName, roleLabel } from '../features/users/display';
 
 export function AppShell() {
   const user = useCurrentUser();
+  const academics = ACADEMIC_ADMIN_ROLES.includes(user.role);
   const nav = [
     { to: '/', label: 'Home', end: true, show: true },
     { to: '/users', label: 'Users', end: false, show: USER_ADMIN_ROLES.includes(user.role) },
+    { to: '/school-years', label: 'School years', end: false, show: academics },
+    { to: '/subjects', label: 'Subjects', end: false, show: academics },
   ].filter((n) => n.show);
 
   return (

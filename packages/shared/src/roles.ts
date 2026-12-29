@@ -34,3 +34,6 @@ export function manageableRoles(actorRole: Role): Role[] {
 
 /** Roles that may access user management at all. */
 export const USER_ADMIN_ROLES: readonly Role[] = ['SUPER_ADMIN', 'ADMIN'];
+
+/** Roles that may change school years, subjects, groups and classes. */
+export const ACADEMIC_ADMIN_ROLES: readonly Role[] = ['SUPER_ADMIN', 'ADMIN'];

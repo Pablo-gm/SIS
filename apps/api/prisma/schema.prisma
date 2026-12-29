@@ -50,6 +50,10 @@ model User {
   children       ParentStudent[] @relation("ParentLinks")
   guardians      ParentStudent[] @relation("StudentLinks")
   sessions       Session[]
+  groups         GroupMember[]
+  classesTaught  ClassTeacher[]
+  /// Only classes the student was added to individually, not those that come with a group.
+  extraClasses   ClassStudent[]
 
   @@index([role])
   @@index([lastName, firstName])
@@ -136,4 +140,137 @@ model LoginThrottle {
   lockedUntil     DateTime? @map("locked_until")
 
   @@map("login_throttles")
+}
+
+// Academics. Relations that keep a record from being deleted while in use say NoAction rather than
+// Restrict: PostgreSQL 18 gives Restrict its own error code, which wouldn't be reported as P2003.
+
+/// Part of the school with its own calendar, e.g. Primary or High school.
+model SchoolLevel {
+  id        String         @id @default(uuid()) @db.Uuid
+  name      String         @unique
+  createdAt DateTime       @default(now())
+  periods   Period[]
+  groups    StudentGroup[]
+  classes   SchoolClass[]
+
+  @@map("school_levels")
+}
+
+model SchoolYear {
+  id        String         @id @default(uuid()) @db.Uuid
+  name      String         @unique
+  startsOn  DateTime       @db.Date
+  endsOn    DateTime       @db.Date
+  /// At most one year is current; SchoolYearsService locks the table to guarantee it.
+  isCurrent Boolean        @default(false)
+  periods   Period[]
+  groups    StudentGroup[]
+  classes   SchoolClass[]
+
+  @@map("school_years")
+}
+
+/// A semester, trimester etc. of one level in one school year.
+model Period {
+  id           String      @id @default(uuid()) @db.Uuid
+  schoolYearId String      @db.Uuid
+  schoolYear   SchoolYear  @relation(fields: [schoolYearId], references: [id], onDelete: Cascade)
+  levelId      String      @db.Uuid
+  level        SchoolLevel @relation(fields: [levelId], references: [id], onDelete: NoAction)
+  name         String
+  startsOn     DateTime    @db.Date
+  endsOn       DateTime    @db.Date
+
+  @@unique([schoolYearId, levelId, name])
+  @@index([levelId])
+  @@map("periods")
+}
+
+model Subject {
+  id      String        @id @default(uuid()) @db.Uuid
+  name    String        @unique
+  classes SchoolClass[]
+
+  @@map("subjects")
+}
+
+/// Students who take the same classes for a year, e.g. 6-A.
+model StudentGroup {
+  id           String        @id @default(uuid()) @db.Uuid
+  schoolYearId String        @db.Uuid
+  schoolYear   SchoolYear    @relation(fields: [schoolYearId], references: [id], onDelete: NoAction)
+  levelId      String        @db.Uuid
+  level        SchoolLevel   @relation(fields: [levelId], references: [id], onDelete: NoAction)
+  name         String
+  gradeLevel   String
+  members      GroupMember[]
+  classes      SchoolClass[]
+
+  @@unique([schoolYearId, name])
+  // Targets of the composite foreign keys below.
+  @@unique([id, schoolYearId])
+  @@unique([id, schoolYearId, levelId])
+  @@index([levelId])
+  @@map("groups")
+}
+
+model GroupMember {
+  groupId      String       @db.Uuid
+  studentId    String       @db.Uuid
+  /// Always the group's year. Repeated here so a student can have only one group per year.
+  schoolYearId String       @db.Uuid
+  group        StudentGroup @relation(fields: [groupId, schoolYearId], references: [id, schoolYearId], onDelete: NoAction)
+  student      User         @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@id([studentId, schoolYearId])
+  @@index([groupId])
+  @@map("group_members")
+}
+
+/// A subject taught to a group, or to students added individually (an elective, which has a name).
+/// Its students are the group's members plus `extraStudents`.
+model SchoolClass {
+  id            String         @id @default(uuid()) @db.Uuid
+  schoolYearId  String         @db.Uuid
+  schoolYear    SchoolYear     @relation(fields: [schoolYearId], references: [id], onDelete: NoAction)
+  levelId       String         @db.Uuid
+  level         SchoolLevel    @relation(fields: [levelId], references: [id], onDelete: NoAction)
+  subjectId     String         @db.Uuid
+  subject       Subject        @relation(fields: [subjectId], references: [id], onDelete: NoAction)
+  groupId       String?        @db.Uuid
+  /// The year and level must be the group's. Moving a group to another level updates its classes.
+  group         StudentGroup?  @relation(fields: [groupId, schoolYearId, levelId], references: [id, schoolYearId, levelId], onDelete: NoAction, onUpdate: Cascade)
+  /// Only for classes without a group.
+  name          String?
+  teachers      ClassTeacher[]
+  extraStudents ClassStudent[]
+
+  @@unique([groupId, subjectId])
+  @@unique([schoolYearId, subjectId, name])
+  @@index([levelId])
+  @@index([subjectId])
+  @@map("classes")
+}
+
+model ClassTeacher {
+  classId   String      @db.Uuid
+  teacherId String      @db.Uuid
+  class     SchoolClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+  teacher   User        @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  @@id([classId, teacherId])
+  @@index([teacherId])
+  @@map("class_teachers")
+}
+
+model ClassStudent {
+  classId   String      @db.Uuid
+  studentId String      @db.Uuid
+  class     SchoolClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+  student   User        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@id([classId, studentId])
+  @@index([studentId])
+  @@map("class_students")
 }

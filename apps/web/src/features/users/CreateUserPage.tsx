@@ -7,7 +7,7 @@ import { Alert, Button, Card, Field, Select } from '../../components/ui';
 import { useCurrentUser } from '../auth/AuthContext';
 import { useCreateUser } from './api';
 import { roleLabel } from './display';
-import { applyServerErrors } from './serverErrors';
+import { applyServerErrors } from '../../lib/serverErrors';
 import { TemporaryPasswordModal } from './TemporaryPasswordModal';
 import { BasicFields, ProfileFields, type UserFormValues } from './UserFields';
 

@@ -9,7 +9,7 @@ import { useCurrentUser } from '../auth/AuthContext';
 import { useResetPassword, useSetStatus, useUnlinkStudent, useUpdateUser, useUser } from './api';
 import { fullName, roleColor, roleLabel, statusColor } from './display';
 import { LinkStudentForm, relationshipLabel } from './LinkStudentForm';
-import { applyServerErrors } from './serverErrors';
+import { applyServerErrors } from '../../lib/serverErrors';
 import { TemporaryPasswordModal } from './TemporaryPasswordModal';
 import { BasicFields, ProfileFields, type UserFormValues } from './UserFields';
 
