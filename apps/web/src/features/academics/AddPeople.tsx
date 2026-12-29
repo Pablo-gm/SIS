@@ -17,6 +17,8 @@ export function AddPeople({
   onAdd: (userIds: string[]) => Promise<boolean>;
 }) {
   const [picked, setPicked] = useState<UserSummary[]>([]);
+  /** Changing the key gives an empty picker. */
+  const [pickerKey, setPickerKey] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const noun = role === 'TEACHER' ? 'teacher' : 'student';
@@ -25,7 +27,10 @@ export function AddPeople({
     setSaving(true);
     setError(null);
     try {
-      if (await onAdd(picked.map((u) => u.id))) setPicked([]);
+      if (await onAdd(picked.map((u) => u.id))) {
+        setPicked([]);
+        setPickerKey((k) => k + 1);
+      }
     } catch (err) {
       setError(err);
     } finally {
@@ -38,6 +43,7 @@ export function AddPeople({
       <h3 className="text-sm font-medium">Add {noun}s</h3>
       {error !== null && <Alert>{errorMessage(error)}</Alert>}
       <UserPicker
+        key={pickerKey}
         role={role}
         excludeIds={[...excludeIds, ...picked.map((u) => u.id)]}
         value={null}

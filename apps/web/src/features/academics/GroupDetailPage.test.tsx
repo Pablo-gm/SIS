@@ -81,6 +81,7 @@ it('moves a student from another group only after asking', async () => {
   await waitFor(() => expect(added.map((a) => a.move)).toEqual([false, true]));
   expect(confirm).toHaveBeenCalledWith('Already in another group: Ana. Move to 6-B?');
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Add 1 student' })).toBeNull());
+  expect(screen.getByLabelText('Search students')).toHaveValue('');
 });
 
 it('leaves the student where they are, and still chosen, if the answer is no', async () => {
