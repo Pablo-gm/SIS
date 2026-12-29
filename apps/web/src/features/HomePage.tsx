@@ -21,7 +21,13 @@ export function HomePage() {
               to manage accounts.
             </>
           ) : (
-            'More modules are coming soon.'
+            <>
+              Go to{' '}
+              <Link to="/my-classes" className="text-indigo-700 hover:underline">
+                {user.role === 'PARENT' ? 'Classes' : 'My classes'}
+              </Link>{' '}
+              to see {user.role === 'PARENT' ? "your children's" : 'your'} classes this school year.
+            </>
           )}
         </p>
       </Card>

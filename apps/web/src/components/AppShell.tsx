@@ -1,5 +1,5 @@
 import { NavLink, Outlet } from 'react-router';
-import { ACADEMIC_ADMIN_ROLES, USER_ADMIN_ROLES } from '@sis/shared';
+import { ACADEMIC_ADMIN_ROLES, MY_CLASSES_ROLES, USER_ADMIN_ROLES } from '@sis/shared';
 import { useCurrentUser } from '../features/auth/AuthContext';
 import { SignOutButton } from '../features/auth/SignOutButton';
 import { fullName, roleLabel } from '../features/users/display';
@@ -14,6 +14,12 @@ export function AppShell() {
     { to: '/subjects', label: 'Subjects', end: false, show: academics },
     { to: '/groups', label: 'Groups', end: false, show: academics },
     { to: '/classes', label: 'Classes', end: false, show: academics },
+    {
+      to: '/my-classes',
+      label: user.role === 'PARENT' ? 'Classes' : 'My classes',
+      end: false,
+      show: MY_CLASSES_ROLES.includes(user.role),
+    },
   ].filter((n) => n.show);
 
   return (

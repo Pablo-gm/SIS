@@ -3,7 +3,7 @@
 TypeScript monorepo: **NestJS + PostgreSQL (Prisma)** API and a **React + Vite** web app, sharing Zod schemas and role rules.
 
 ```
-apps/api         NestJS API (auth, users) — Prisma schema in apps/api/prisma
+apps/api         NestJS API (auth, users, academics) — Prisma schema in apps/api/prisma
 apps/web         React + Vite + Tailwind front end
 packages/shared  Roles, permission rules (canManage), Zod schemas, API types
 ```
@@ -17,6 +17,14 @@ packages/shared  Roles, permission rules (canManage), Zod schemas, API types
 | Teacher, Parent, Student | nobody (for now)                                      |
 
 Users are created only by admins. Each new account gets a temporary password, shown once, and must change it on first sign-in.
+
+## Classes and enrollment
+
+- **School levels** (Primary, High school …) each have their own **periods** within a shared **school year**, so one level can use trimesters while another uses semesters. One school year is the current one.
+- **Groups** (6-A) belong to a year and level. A student has at most one group per year.
+- **Classes** are a subject taught to a group, or a named elective without a group. Their students are the group's members plus any added individually. They can have several teachers.
+- Only admins make changes. Teachers see the classes they teach and the names and student numbers of their active students; students see their own classes; parents see their children's. All three see only the current year.
+- Whatever is still in use (a level, year, subject or group) can't be deleted.
 
 ## Sign-in security
 
@@ -64,3 +72,19 @@ GitHub Actions runs the formatting check, type checks, all tests and the build o
 | PATCH         | `/users/:id/status`                | `ACTIVE` / `DISABLED`                                          |
 | POST          | `/users/:id/reset-password`        | issues a new temporary password                                |
 | POST / DELETE | `/users/:id/students[/:studentId]` | link / unlink a parent and a student                           |
+
+Admins only (all can be listed, created, edited with `PATCH` and deleted):
+
+| Path                          | Notes                                                                             |
+| ----------------------------- | --------------------------------------------------------------------------------- |
+| `/school-levels`, `/subjects` | just a name                                                                       |
+| `/school-years`               | `POST /:id/make-current`; periods under `/:id/periods`                            |
+| `/groups`                     | list needs `schoolYearId`; members under `/:id/students` (`move` to change group) |
+| `/classes`                    | list needs `schoolYearId`; people under `/:id/teachers` and `/:id/students`       |
+
+Teachers, students and parents:
+
+| Method | Path              | Notes                                                |
+| ------ | ----------------- | ---------------------------------------------------- |
+| GET    | `/my/classes`     | own classes, or each child's for parents             |
+| GET    | `/my/classes/:id` | teachers only: a class they teach, with its students |

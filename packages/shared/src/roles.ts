@@ -37,3 +37,6 @@ export const USER_ADMIN_ROLES: readonly Role[] = ['SUPER_ADMIN', 'ADMIN'];
 
 /** Roles that may change school years, subjects, groups and classes. */
 export const ACADEMIC_ADMIN_ROLES: readonly Role[] = ['SUPER_ADMIN', 'ADMIN'];
+
+/** Roles that have classes of their own to look at. */
+export const MY_CLASSES_ROLES: readonly Role[] = ['TEACHER', 'PARENT', 'STUDENT'];

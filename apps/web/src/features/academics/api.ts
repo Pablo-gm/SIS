@@ -9,6 +9,8 @@ import type {
   GroupInput,
   GroupSummary,
   ListClassesQuery,
+  MyClassDetail,
+  MyClasses,
   NamedItem,
   NameInput,
   PeriodInput,
@@ -25,6 +27,8 @@ export const academicKeys = {
   group: (id: string) => ['academics', 'group', id] as const,
   classes: (q: ListClassesQuery) => ['academics', 'classes', q] as const,
   class: (id: string) => ['academics', 'class', id] as const,
+  mine: ['academics', 'mine'] as const,
+  taught: (id: string) => ['academics', 'mine', id] as const,
   names: (path: NamedPath) => ['academics', path] as const,
 };
 
@@ -125,6 +129,14 @@ export const useAddToClass = (id: string, what: 'teachers' | 'students') =>
   useAcademicMutation((body: AddPeopleInput) =>
     api<ClassDetail>(`/classes/${id}/${what}`, { method: 'POST', body }),
   );
+
+export const useMyClasses = () =>
+  useQuery({ queryKey: academicKeys.mine, queryFn: () => api<MyClasses>('/my/classes') });
+export const useTaughtClass = (id: string) =>
+  useQuery({
+    queryKey: academicKeys.taught(id),
+    queryFn: () => api<MyClassDetail>(`/my/classes/${id}`),
+  });
 
 /**
  * Deletes any academic record by its API path. `onRemoved` runs before anything is refetched, so a

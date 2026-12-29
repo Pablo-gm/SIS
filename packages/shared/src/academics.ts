@@ -125,3 +125,18 @@ export interface ClassDetail extends ClassSummary {
 export function classLabel(c: Pick<ClassSummary, 'subject' | 'group' | 'name'>): string {
   return `${c.subject.name} · ${c.group?.name ?? c.name}`;
 }
+
+/** What a teacher, student or parent sees of the current school year. */
+export interface MyClasses {
+  /** Null if the school has no current year yet. */
+  schoolYear: NamedItem | null;
+  /** A teacher's or student's own classes. Empty for parents. */
+  classes: ClassSummary[];
+  /** For parents: each linked child's classes. */
+  children: { student: PersonRef; classes: ClassSummary[] }[];
+}
+
+/** A teacher's view of a class they teach. */
+export interface MyClassDetail extends ClassSummary {
+  students: StudentRef[];
+}

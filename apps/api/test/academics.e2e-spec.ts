@@ -325,5 +325,114 @@ describe('Academics (e2e)', () => {
       for (const path of paths.reverse()) await admin.delete(path).expect(204);
       expect(await prisma.user.count({ where: { id: ana.id } })).toBe(1);
     });
+
+    describe('what teachers, students and parents see', () => {
+      let groupMath: string;
+      let club: string;
+
+      /** Ana is in 6-A and the club, Ben only in 6-A. Tom teaches 6-A, Uma the club. */
+      beforeEach(async () => {
+        const ids: Record<string, string> = {};
+        for (const key of ['ana', 'ben']) ids[key] = (await createUser('STUDENT', key)).id;
+        for (const key of ['tom', 'uma']) ids[key] = (await createUser('TEACHER', key)).id;
+        ids.pat = (await createUser('PARENT', 'pat')).id;
+        await prisma.parentStudent.create({
+          data: { parentId: ids.pat, studentId: ids.ana, relationship: 'MOTHER' },
+        });
+
+        const groupId = await createGroup('6-A');
+        groupMath = await createClass({ groupId });
+        club = await createClass({ name: 'Club', levelId });
+        const add = (path: string, ...userIds: string[]) =>
+          admin.post(path, { userIds }).expect(200);
+        await add(`/groups/${groupId}/students`, ids.ana, ids.ben);
+        await add(`/classes/${club}/students`, ids.ana);
+        await add(`/classes/${groupMath}/teachers`, ids.tom);
+        await add(`/classes/${club}/teachers`, ids.uma);
+      });
+
+      const classIds = (body: { classes: { id: string }[] }) => body.classes.map((c) => c.id);
+
+      it('shows teachers their classes and rosters, without private details', async () => {
+        await prisma.user.update({
+          where: { email: 'ben@school.test' },
+          data: { status: 'DISABLED' },
+        });
+        const tom = await signIn('tom');
+        const mine = await tom.get('/my/classes').expect(200);
+        expect(classIds(mine.body)).toEqual([groupMath]);
+        expect(mine.body.schoolYear.name).toBe('2026-27');
+
+        const detail = await tom.get(`/my/classes/${groupMath}`).expect(200);
+        expect(detail.body.students).toEqual([
+          { id: expect.any(String), firstName: 'ana', lastName: 'Test', studentNumber: 'N-ana' },
+        ]);
+        await tom.get(`/my/classes/${club}`).expect(404);
+      });
+
+      it('shows students their own classes and teachers, but no classmates', async () => {
+        const [ana, ben] = [await signIn('ana'), await signIn('ben')];
+        const res = await ana.get('/my/classes').expect(200);
+        expect(classIds(res.body)).toEqual([groupMath, club]);
+        expect(names(res.body.classes[0].teachers)).toEqual(['tom']);
+        expect(JSON.stringify(res.body)).not.toMatch(/ben|@/);
+        expect(classIds((await ben.get('/my/classes').expect(200)).body)).toEqual([groupMath]);
+        await ana.get(`/my/classes/${groupMath}`).expect(403);
+      });
+
+      it("shows parents only their own children's classes", async () => {
+        const res = await (await signIn('pat')).get('/my/classes').expect(200);
+        expect(res.body.classes).toEqual([]);
+        expect(res.body.children).toHaveLength(1);
+        expect(res.body.children[0].student.firstName).toBe('ana');
+        expect(classIds(res.body.children[0])).toEqual([groupMath, club]);
+        expect(JSON.stringify(res.body)).not.toMatch(/ben|@/);
+      });
+
+      it('shows only the current school year', async () => {
+        const next = await createYear('2027-28', '2027-08-01', '2028-06-30');
+        await admin.post(`/school-years/${next.id}/make-current`).expect(200);
+        const tom = await signIn('tom');
+        const res = await tom.get('/my/classes').expect(200);
+        expect(res.body).toEqual({
+          schoolYear: { id: next.id, name: '2027-28' },
+          classes: [],
+          children: [],
+        });
+        await tom.get(`/my/classes/${groupMath}`).expect(404);
+      });
+
+      it('keeps everyone but admins out of the admin routes', async () => {
+        const some = groupMath;
+        const routes: ['get' | 'post' | 'patch' | 'delete', string][] = [];
+        for (const path of [
+          '/school-levels',
+          '/subjects',
+          '/school-years',
+          '/groups',
+          '/classes',
+        ]) {
+          routes.push(['get', path], ['post', path]);
+          routes.push(['patch', `${path}/${some}`], ['delete', `${path}/${some}`]);
+        }
+        routes.push(['get', `/groups/${some}`], ['get', `/classes/${some}`]);
+        routes.push(['post', `/school-years/${some}/make-current`]);
+        routes.push(['post', `/school-years/${some}/periods`]);
+        routes.push(['patch', `/school-years/${some}/periods/${some}`]);
+        routes.push(['delete', `/school-years/${some}/periods/${some}`]);
+        for (const list of ['groups/%/students', 'classes/%/students', 'classes/%/teachers']) {
+          const path = `/${list.replace('%', some)}`;
+          routes.push(['post', path], ['delete', `${path}/${some}`]);
+        }
+        for (const key of ['tom', 'ana', 'pat']) {
+          const client = await signIn(key);
+          for (const [method, path] of routes) {
+            const { status } = await client[method](path);
+            expect(`${key} ${method} ${path} ${status}`).toBe(`${key} ${method} ${path} 403`);
+          }
+        }
+        await admin.get('/my/classes').expect(403);
+      });
+    });
   });
 });

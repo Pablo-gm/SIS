@@ -1,12 +1,14 @@
 import { Navigate, Route, Routes } from 'react-router';
-import { ACADEMIC_ADMIN_ROLES, USER_ADMIN_ROLES } from '@sis/shared';
+import { ACADEMIC_ADMIN_ROLES, MY_CLASSES_ROLES, USER_ADMIN_ROLES } from '@sis/shared';
 import { AppShell } from './components/AppShell';
 import { ClassDetailPage } from './features/academics/ClassDetailPage';
 import { ClassesPage } from './features/academics/ClassesPage';
 import { GroupDetailPage } from './features/academics/GroupDetailPage';
 import { GroupsPage } from './features/academics/GroupsPage';
+import { MyClassesPage } from './features/academics/MyClassesPage';
 import { SchoolYearsPage } from './features/academics/SchoolYearsPage';
 import { SubjectsPage } from './features/academics/SubjectsPage';
+import { TaughtClassPage } from './features/academics/TaughtClassPage';
 import { ChangePasswordPage } from './features/auth/ChangePasswordPage';
 import { RequireAuth, RequireRole } from './features/auth/guards';
 import { LoginPage } from './features/auth/LoginPage';
@@ -37,6 +39,12 @@ export function App() {
             <Route path="groups/:id" element={<GroupDetailPage />} />
             <Route path="classes" element={<ClassesPage />} />
             <Route path="classes/:id" element={<ClassDetailPage />} />
+          </Route>
+          <Route element={<RequireRole roles={MY_CLASSES_ROLES} />}>
+            <Route path="my-classes" element={<MyClassesPage />} />
+          </Route>
+          <Route element={<RequireRole roles={['TEACHER']} />}>
+            <Route path="my-classes/:id" element={<TaughtClassPage />} />
           </Route>
         </Route>
       </Route>
