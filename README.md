@@ -25,6 +25,7 @@ Users are created only by admins. Each new account gets a temporary password, sh
 - **Changing a password:** wrong current passwords are limited per user in the same way as sign-ins, but counted separately.
 - **Sessions across tabs:** tabs share the session over a `BroadcastChannel` and take turns refreshing through a Web Lock. The API accepts a just-rotated refresh token for 10 seconds, so simultaneous refreshes don't look like token theft; reuse after that ends all of the user's sessions, unless the new token was never used (the browser lost the connection before receiving it).
 - **Ending sessions:** every token belongs to a session that is checked on each request, so signing out, changing or resetting a password, and disabling an account also cut off access tokens at once.
+- **Cleaning up:** every hour the API deletes sessions and refresh tokens that expired over 7 days ago, and sign-in counters idle for 24 hours.
 
 ## Setup
 
