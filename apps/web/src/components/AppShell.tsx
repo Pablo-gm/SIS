@@ -12,6 +12,8 @@ export function AppShell() {
     { to: '/users', label: 'Users', end: false, show: USER_ADMIN_ROLES.includes(user.role) },
     { to: '/school-years', label: 'School years', end: false, show: academics },
     { to: '/subjects', label: 'Subjects', end: false, show: academics },
+    { to: '/groups', label: 'Groups', end: false, show: academics },
+    { to: '/classes', label: 'Classes', end: false, show: academics },
   ].filter((n) => n.show);
 
   return (

@@ -172,4 +172,158 @@ describe('Academics (e2e)', () => {
       .expect(400);
     await admin.delete(`/subjects/${missing}`).expect(404);
   });
+
+  describe('groups and classes', () => {
+    let year: SchoolYear;
+    let levelId: string;
+    let mathId: string;
+    const createGroup = async (name: string, schoolYearId = year.id) =>
+      (await admin.post('/groups', { name, schoolYearId, levelId, gradeLevel: '6' }).expect(201))
+        .body.id as string;
+    const createClass = async (body: object) =>
+      (
+        await admin
+          .post('/classes', { schoolYearId: year.id, subjectId: mathId, ...body })
+          .expect(201)
+      ).body.id as string;
+    const names = (people: { firstName: string }[]) => people.map((p) => p.firstName);
+
+    beforeEach(async () => {
+      year = await createYear('2026-27');
+      levelId = await createLevel('Middle');
+      mathId = await createSubject('Math');
+    });
+
+    it('allows one group per student and year, and moves only when told to', async () => {
+      const [a, b] = [await createGroup('6-A'), await createGroup('6-B')];
+      const [ana, ben] = [await createUser('STUDENT', 'ana'), await createUser('STUDENT', 'ben')];
+      await admin.post(`/groups/${a}/students`, { userIds: [ana.id] }).expect(200);
+      // Adding again changes nothing.
+      await admin.post(`/groups/${a}/students`, { userIds: [ana.id] }).expect(200);
+
+      const both = { userIds: [ana.id, ben.id] };
+      const refused = await admin.post(`/groups/${b}/students`, both).expect(409);
+      expect(refused.body).toMatchObject({
+        code: 'ALREADY_IN_GROUP',
+        message: 'Already in another group this year: ana Test (6-A)',
+      });
+      expect((await admin.get(`/groups/${b}`).expect(200)).body.students).toEqual([]);
+
+      const moved = await admin.post(`/groups/${b}/students`, { ...both, move: true }).expect(200);
+      expect(names(moved.body.students)).toEqual(['ana', 'ben']);
+      expect((await admin.get(`/groups/${a}`).expect(200)).body.studentCount).toBe(0);
+
+      // Another year is separate.
+      const next = await createYear('2027-28', '2027-08-01', '2028-06-30');
+      const later = await createGroup('7-A', next.id);
+      await admin.post(`/groups/${later}/students`, both).expect(200);
+    });
+
+    it('never puts a student in two groups when requests race', async () => {
+      const groups = [await createGroup('6-A'), await createGroup('6-B')];
+      const ana = await createUser('STUDENT', 'ana');
+      const results = await Promise.all(
+        groups.map((g) => admin.post(`/groups/${g}/students`, { userIds: [ana.id] })),
+      );
+      expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(await prisma.groupMember.count()).toBe(1);
+    });
+
+    it('adds only active users with the right role', async () => {
+      const groupId = await createGroup('6-A');
+      const classId = await createClass({ groupId });
+      const student = await createUser('STUDENT', 'ana');
+      const teacher = await createUser('TEACHER', 'tom');
+      const gone = await createUser('STUDENT', 'gone', 'DISABLED');
+      const add = (path: string, ...userIds: string[]) => admin.post(path, { userIds });
+
+      await add(`/groups/${groupId}/students`, student.id, teacher.id).expect(400);
+      await add(`/groups/${groupId}/students`, gone.id).expect(400);
+      await add(`/classes/${classId}/students`, gone.id).expect(400);
+      await add(`/classes/${classId}/teachers`, student.id).expect(400);
+      expect(await prisma.groupMember.count()).toBe(0);
+    });
+
+    it('combines the group and individual students in a class without repeats', async () => {
+      const groupId = await createGroup('6-A');
+      const classId = await createClass({ groupId });
+      const [ana, ben] = [await createUser('STUDENT', 'ana'), await createUser('STUDENT', 'ben')];
+      await createUser('STUDENT', 'outsider');
+
+      await admin.post(`/classes/${classId}/students`, { userIds: [ben.id] }).expect(200);
+      await admin.post(`/groups/${groupId}/students`, { userIds: [ana.id, ben.id] }).expect(200);
+      await admin.post(`/classes/${classId}/students`, { userIds: [ana.id] }).expect(400);
+
+      const res = await admin.get(`/classes/${classId}`).expect(200);
+      expect(res.body.students).toEqual([
+        expect.objectContaining({ id: ana.id, viaGroup: true, addedIndividually: false }),
+        expect.objectContaining({ id: ben.id, viaGroup: true, addedIndividually: true }),
+      ]);
+
+      await admin.delete(`/classes/${classId}/students/${ana.id}`).expect(404);
+      await admin.delete(`/groups/${groupId}/students/${ben.id}`).expect(200);
+      const after = await admin.get(`/classes/${classId}`).expect(200);
+      expect(after.body.students[1]).toMatchObject({ viaGroup: false, addedIndividually: true });
+    });
+
+    it('gives an elective only the students added to it', async () => {
+      const groupId = await createGroup('6-A');
+      const ana = await createUser('STUDENT', 'ana');
+      const ben = await createUser('STUDENT', 'ben');
+      await admin.post(`/groups/${groupId}/students`, { userIds: [ana.id] }).expect(200);
+
+      const classId = await createClass({ name: 'Club', levelId });
+      const res = await admin
+        .post(`/classes/${classId}/students`, { userIds: [ben.id] })
+        .expect(200);
+      expect(names(res.body.students)).toEqual(['ben']);
+      expect(res.body.students[0]).toMatchObject({ viaGroup: false, addedIndividually: true });
+      await admin.patch(`/classes/${classId}`, { name: 'Math club', levelId }).expect(200);
+    });
+
+    it('supports several teachers per class', async () => {
+      const classId = await createClass({ groupId: await createGroup('6-A') });
+      const [tom, uma] = [await createUser('TEACHER', 'tom'), await createUser('TEACHER', 'uma')];
+      const res = await admin
+        .post(`/classes/${classId}/teachers`, { userIds: [uma.id, tom.id] })
+        .expect(200);
+      expect(names(res.body.teachers)).toEqual(['tom', 'uma']);
+      const after = await admin.delete(`/classes/${classId}/teachers/${tom.id}`).expect(200);
+      expect(names(after.body.teachers)).toEqual(['uma']);
+    });
+
+    it("keeps a class in its group's year and level", async () => {
+      const groupId = await createGroup('6-A');
+      const next = await createYear('2027-28', '2027-08-01', '2028-06-30');
+      await admin
+        .post('/classes', { schoolYearId: next.id, subjectId: mathId, groupId })
+        .expect(400);
+
+      const classId = await createClass({ groupId });
+      const again = await admin
+        .post('/classes', { schoolYearId: year.id, subjectId: mathId, groupId })
+        .expect(409);
+      expect(again.body.message).toBe('This group already has a class in this subject');
+
+      const high = await createLevel('High');
+      await admin
+        .patch(`/groups/${groupId}`, { name: '10-A', levelId: high, gradeLevel: '10' })
+        .expect(200);
+      const res = await admin.get(`/classes/${classId}`).expect(200);
+      expect(res.body).toMatchObject({ level: { name: 'High' }, group: { name: '10-A' } });
+    });
+
+    it('refuses to delete what is in use', async () => {
+      const groupId = await createGroup('6-A');
+      const classId = await createClass({ groupId });
+      const paths = [`/school-years/${year.id}`, `/subjects/${mathId}`, `/groups/${groupId}`];
+      for (const path of paths) await admin.delete(path).expect(409);
+
+      const ana = await createUser('STUDENT', 'ana');
+      await admin.post(`/classes/${classId}/students`, { userIds: [ana.id] }).expect(200);
+      await admin.delete(`/classes/${classId}`).expect(204);
+      for (const path of paths.reverse()) await admin.delete(path).expect(204);
+      expect(await prisma.user.count({ where: { id: ana.id } })).toBe(1);
+    });
+  });
 });

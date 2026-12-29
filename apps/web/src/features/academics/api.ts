@@ -1,21 +1,45 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { NamedItem, NameInput, PeriodInput, SchoolYear, SchoolYearInput } from '@sis/shared';
+import type {
+  AddGroupStudentsInput,
+  AddPeopleInput,
+  ClassDetail,
+  ClassSummary,
+  CreateClassInput,
+  GroupDetail,
+  GroupInput,
+  GroupSummary,
+  ListClassesQuery,
+  NamedItem,
+  NameInput,
+  PeriodInput,
+  SchoolYear,
+  SchoolYearInput,
+  UpdateClassInput,
+} from '@sis/shared';
 import { api } from '../../lib/api';
 
 export const academicKeys = {
   all: ['academics'] as const,
   years: ['academics', 'years'] as const,
+  groups: (yearId: string) => ['academics', 'groups', yearId] as const,
+  group: (id: string) => ['academics', 'group', id] as const,
+  classes: (q: ListClassesQuery) => ['academics', 'classes', q] as const,
+  class: (id: string) => ['academics', 'class', id] as const,
   names: (path: NamedPath) => ['academics', path] as const,
 };
 
 /** These records appear inside each other, so any change refetches whatever is on screen. */
 function useAcademicMutation<TVars = void, TResult = unknown>(
   mutationFn: (vars: TVars) => Promise<TResult>,
+  onDone?: () => void,
 ) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn,
-    onSuccess: () => qc.invalidateQueries({ queryKey: academicKeys.all }),
+    onSuccess: () => {
+      onDone?.();
+      return qc.invalidateQueries({ queryKey: academicKeys.all });
+    },
   });
 }
 
@@ -54,6 +78,57 @@ export const useSavePeriod = (yearId: string, periodId?: string) =>
       : api(`/school-years/${yearId}/periods`, { method: 'POST', body }),
   );
 
-/** Deletes any academic record by its API path. */
-export const useRemove = (path: string) =>
-  useAcademicMutation(() => api(path, { method: 'DELETE' }));
+export const useGroups = (schoolYearId: string) =>
+  useQuery({
+    queryKey: academicKeys.groups(schoolYearId),
+    queryFn: () => api<GroupSummary[]>('/groups', { query: { schoolYearId } }),
+    enabled: !!schoolYearId,
+  });
+export const useGroup = (id: string) =>
+  useQuery({
+    queryKey: academicKeys.group(id),
+    queryFn: () => api<GroupDetail>(`/groups/${id}`),
+  });
+export const useCreateGroup = (schoolYearId: string) =>
+  useAcademicMutation((body: GroupInput) =>
+    api<GroupDetail>('/groups', { method: 'POST', body: { ...body, schoolYearId } }),
+  );
+export const useUpdateGroup = (id: string) =>
+  useAcademicMutation((body: GroupInput) =>
+    api<GroupDetail>(`/groups/${id}`, { method: 'PATCH', body }),
+  );
+export const useAddGroupStudents = (id: string) =>
+  useAcademicMutation((body: AddGroupStudentsInput) =>
+    api<GroupDetail>(`/groups/${id}/students`, { method: 'POST', body }),
+  );
+
+export const useClasses = (query: ListClassesQuery) =>
+  useQuery({
+    queryKey: academicKeys.classes(query),
+    queryFn: () => api<ClassSummary[]>('/classes', { query }),
+    enabled: !!query.schoolYearId,
+  });
+export const useClass = (id: string) =>
+  useQuery({
+    queryKey: academicKeys.class(id),
+    queryFn: () => api<ClassDetail>(`/classes/${id}`),
+  });
+export const useCreateClass = () =>
+  useAcademicMutation((body: CreateClassInput) =>
+    api<ClassDetail>('/classes', { method: 'POST', body }),
+  );
+export const useUpdateClass = (id: string) =>
+  useAcademicMutation((body: UpdateClassInput) =>
+    api<ClassDetail>(`/classes/${id}`, { method: 'PATCH', body }),
+  );
+export const useAddToClass = (id: string, what: 'teachers' | 'students') =>
+  useAcademicMutation((body: AddPeopleInput) =>
+    api<ClassDetail>(`/classes/${id}/${what}`, { method: 'POST', body }),
+  );
+
+/**
+ * Deletes any academic record by its API path. `onRemoved` runs before anything is refetched, so a
+ * page can leave a record that no longer exists.
+ */
+export const useRemove = (path: string, onRemoved?: () => void) =>
+  useAcademicMutation(() => api(path, { method: 'DELETE' }), onRemoved);

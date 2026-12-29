@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { RELATIONSHIPS, type Relationship } from '@sis/shared';
-import { Alert, Button, Input, Select } from '../../components/ui';
+import { RELATIONSHIPS, type Relationship, type UserSummary } from '@sis/shared';
+import { Alert, Button, Select } from '../../components/ui';
 import { errorMessage } from '../../lib/api';
-import { useLinkStudent, useUsers } from './api';
-import { fullName } from './display';
+import { useLinkStudent } from './api';
+import { UserPicker } from './UserPicker';
 
 const relationshipLabel = (r: Relationship) => r.charAt(0) + r.slice(1).toLowerCase();
 
@@ -14,49 +14,31 @@ export function LinkStudentForm({
   parentId: string;
   linkedIds: string[];
 }) {
-  const [search, setSearch] = useState('');
-  const [studentId, setStudentId] = useState('');
+  const [student, setStudent] = useState<UserSummary | null>(null);
+  /** Changing the key gives an empty picker. */
+  const [pickerKey, setPickerKey] = useState(0);
   const [relationship, setRelationship] = useState<Relationship>('GUARDIAN');
   const link = useLinkStudent(parentId);
-  const results = useUsers(
-    { role: 'STUDENT', status: 'ACTIVE', search: search.trim(), pageSize: 10 },
-    search.trim().length >= 2,
-  );
-  const options = (results.data?.items ?? []).filter((s) => !linkedIds.includes(s.id));
 
-  const submit = async () => {
+  const submit = async (studentId: string) => {
     await link.mutateAsync({ studentId, relationship });
-    setSearch('');
-    setStudentId('');
+    setStudent(null);
+    setPickerKey((k) => k + 1);
   };
 
   return (
     <div className="space-y-3 border-t border-slate-200 pt-4">
       <h3 className="text-sm font-medium">Link a student</h3>
       {link.error && <Alert>{errorMessage(link.error)}</Alert>}
-      <Input
-        placeholder="Search students by name or email (2+ characters)"
-        aria-label="Search students"
-        value={search}
-        onChange={(e) => {
-          setSearch(e.target.value);
-          setStudentId('');
-        }}
+      <UserPicker
+        key={pickerKey}
+        role="STUDENT"
+        excludeIds={linkedIds}
+        value={student}
+        onChange={setStudent}
       />
-      {search.trim().length >= 2 && (
-        <div className="grid gap-3 sm:grid-cols-[1fr_auto_auto]">
-          <Select
-            aria-label="Student"
-            value={studentId}
-            onChange={(e) => setStudentId(e.target.value)}
-          >
-            <option value="">{options.length ? 'Choose a student' : 'No matching students'}</option>
-            {options.map((s) => (
-              <option key={s.id} value={s.id}>
-                {fullName(s)} ({s.email})
-              </option>
-            ))}
-          </Select>
+      {student && (
+        <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
           <Select
             aria-label="Relationship"
             value={relationship}
@@ -68,7 +50,10 @@ export function LinkStudentForm({
               </option>
             ))}
           </Select>
-          <Button disabled={!studentId || link.isPending} onClick={() => void submit()}>
+          <Button
+            disabled={link.isPending}
+            onClick={() => void submit(student.id).catch(() => undefined)}
+          >
             Link
           </Button>
         </div>

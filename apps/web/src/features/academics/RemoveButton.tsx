@@ -17,7 +17,7 @@ export function RemoveButton({
   name: string;
   onRemoved?: () => void;
 }) {
-  const remove = useRemove(path);
+  const remove = useRemove(path, onRemoved);
   return (
     <>
       {remove.error && <Alert>{errorMessage(remove.error)}</Alert>}
@@ -26,7 +26,7 @@ export function RemoveButton({
         aria-label={`${label} ${name}`}
         disabled={remove.isPending}
         onClick={() => {
-          if (window.confirm(confirm)) remove.mutate(undefined, { onSuccess: onRemoved });
+          if (window.confirm(confirm)) remove.mutate();
         }}
       >
         {label}
